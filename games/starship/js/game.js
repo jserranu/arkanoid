@@ -5,8 +5,12 @@ const TOTAL_LEVELS = 5;
 const FPS = 60;
 const LEVEL_DURATION_FRAMES = 60 * FPS;
 const INITIAL_LIVES = 3;
+const MAX_LIVES = 5;
 const HUD_MARGIN = 16;
 const LIFE_ICON_SIZE = 16;
+const HUD_EFFECT_TOP = 38;                       // centre de la primera línia d'efectes, sota la puntuació
+const HUD_EFFECT_LINE_HEIGHT = 24;
+const HUD_EFFECT_ICON_SIZE = 8;                  // mitja amplada de la icona
 const SHIP_WIDTH = 30;
 const SHIP_HEIGHT = 36;
 const SHIP_SPEED = 5;
@@ -30,6 +34,22 @@ const ASTEROID_DIAGONAL_MAX_ANGLE = Math.PI / 5;  // 36°
 const ASTEROID_COLOR = '#bbb';
 const FRAGMENT_SPREAD_ANGLE = Math.PI / 6;       // 30° a cada costat de la direcció original
 const FRAGMENT_SPEED_FACTOR = 1.3;
+const POWER_UPS_PER_LEVEL = [ 'tripleShot', 'tripleShot', 'shield', 'extraLife', 'bomb' ];
+// cap assignació els darrers 10 s, perquè el portador tingui temps de ser destruït
+const POWER_UP_LAST_ASSIGN_FRAME = LEVEL_DURATION_FRAMES - 10 * FPS;
+const POWER_UP_RADIUS = 12;
+const POWER_UP_FALL_SPEED = 1.5;                         // px/frame
+const TRIPLE_SHOT_DURATION_FRAMES = 10 * FPS;
+const TRIPLE_SHOT_SPREAD_ANGLE = Math.PI / 12;           // 15°
+const SHIELD_DURATION_FRAMES = 30 * FPS;
+const SHIELD_RADIUS = 26;                                // radi del cercle dibuixat
+const SHIELD_WARNING_FRAMES = 3 * FPS;                   // parpelleja els darrers 3 s
+const POWER_UP_TYPES = {
+  tripleShot: { color: '#ffeb3b' },
+  shield: { color: '#4dd0e1' },
+  extraLife: { color: '#66bb6a' },
+  bomb: { color: '#ef5350' }
+};
 const RANKING_STORAGE_KEY = 'starship:ranking:v1';
 // Llista de jugadors comuna a tots els jocs (shared/players.js)
 const PLAYERS_STORAGE_KEY = 'players:v1';
@@ -65,6 +85,10 @@ let bullets;
 let fireCooldown;
 let asteroids;
 let spawnFrames;
+let powerUpSchedule;      // [{ frame, type }] ordenat per frame; es buida a mesura que s'assigna
+let powerUps;             // power-ups en caiguda: { x, y, type }
+let tripleShotFrames;     // frames restants del tret triple (0 = inactiu)
+let shieldFrames;         // frames restants de l'escut (0 = inactiu o gastat)
 const keysPressed = new Set();
 let gamesButtonHovered = false;
 let playerName = '';
@@ -108,17 +132,33 @@ function createInitialState() {
   fireCooldown = 0;
   asteroids = [];
   spawnFrames = LEVELS[ 0 ].spawnIntervalFrames;
+  powerUps = [];
+  tripleShotFrames = 0;
+  shieldFrames = 0;
+  createPowerUpSchedule();
 }
 
 function randomBetween( min, max ) {
   return min + Math.random() * ( max - min );
 }
 
+// un moment aleatori del nivell per a cada power-up, amb els tipus barrejats a l'atzar
+function createPowerUpSchedule() {
+  const types = [ ...POWER_UPS_PER_LEVEL ];
+  for ( let i = types.length - 1; i > 0; i-- ) {
+    const j = Math.floor( Math.random() * ( i + 1 ) );
+    [ types[ i ], types[ j ] ] = [ types[ j ], types[ i ] ];
+  }
+  const frames = types.map( () => Math.floor( Math.random() * POWER_UP_LAST_ASSIGN_FRAME ) )
+    .sort( ( a, b ) => a - b );
+  powerUpSchedule = frames.map( ( frame, i ) => ( { frame, type: types[ i ] } ) );
+}
+
 // forma irregular fixa: un factor de radi per vèrtex, repartits en angles iguals
 function createAsteroid( size, x, y, vx, vy ) {
   const shape = [];
   for ( let i = 0; i < ASTEROID_VERTICES; i++ ) shape.push( randomBetween( ASTEROID_MIN_ROUNDNESS, 1 ) );
-  return { x, y, vx, vy, size, radius: ASTEROID_SIZES[ size ].radius, shape };
+  return { x, y, vx, vy, size, radius: ASTEROID_SIZES[ size ].radius, shape, powerUp: null };
 }
 
 // asteroide gran per sobre del canvas, en vertical o en diagonal (50 %)
@@ -132,7 +172,12 @@ function spawnAsteroid() {
   }
   const radius = ASTEROID_SIZES.large.radius;
   const x = randomBetween( radius, CANVAS_WIDTH - radius );
-  asteroids.push( createAsteroid( 'large', x, -radius, speed * Math.sin( angle ), speed * Math.cos( angle ) ) );
+  const asteroid = createAsteroid( 'large', x, -radius, speed * Math.sin( angle ), speed * Math.cos( angle ) );
+  // el primer gran que neix a partir del moment següent del calendari en queda portador
+  if ( powerUpSchedule.length > 0 && levelFrames >= powerUpSchedule[ 0 ].frame ) {
+    asteroid.powerUp = powerUpSchedule.shift().type;
+  }
+  asteroids.push( asteroid );
 }
 
 function updateAsteroids() {
@@ -184,12 +229,31 @@ function updateShip() {
 function updateBullets() {
   if ( fireCooldown > 0 ) fireCooldown--;
   if ( keysPressed.has( 'Space' ) && fireCooldown === 0 ) {
-    bullets.push( { x: ship.x, y: ship.y - SHIP_HEIGHT / 2 } );
+    bullets.push( createBullet( 0 ) );
+    // amb el tret triple, dos trets més en ventall; la cadència no canvia
+    if ( tripleShotFrames > 0 ) {
+      bullets.push( createBullet( -TRIPLE_SHOT_SPREAD_ANGLE ), createBullet( TRIPLE_SHOT_SPREAD_ANGLE ) );
+    }
     fireCooldown = FIRE_COOLDOWN_FRAMES;
   }
 
-  for ( const bullet of bullets ) bullet.y -= BULLET_SPEED;
-  bullets = bullets.filter( ( bullet ) => bullet.y + BULLET_LENGTH > 0 );
+  for ( const bullet of bullets ) {
+    bullet.x += bullet.vx;
+    bullet.y += bullet.vy;
+  }
+  // els trets diagonals també poden sortir pels costats
+  bullets = bullets.filter( ( bullet ) => bullet.y + BULLET_LENGTH > 0 &&
+    bullet.x + BULLET_LENGTH > 0 && bullet.x - BULLET_LENGTH < CANVAS_WIDTH );
+}
+
+// tret des de la punta de la nau; angle 0 és recte amunt i els positius desvien cap a la dreta
+function createBullet( angle ) {
+  return {
+    x: ship.x,
+    y: ship.y - SHIP_HEIGHT / 2,
+    vx: BULLET_SPEED * Math.sin( angle ),
+    vy: -BULLET_SPEED * Math.cos( angle )
+  };
 }
 
 // dos fragments de la mida següent, desviats a banda i banda i una mica més ràpids
@@ -215,9 +279,54 @@ function handleBulletHits() {
       continue;
     }
     score += ASTEROID_SIZES[ hit.size ].points;
+    dropCarriedPowerUp( hit );
     asteroids.splice( asteroids.indexOf( hit ), 1, ...splitAsteroid( hit ) );
   }
   bullets = remainingBullets;
+}
+
+// un portador destruït (per tret, bomba o xoc) deixa caure el seu power-up on era
+function dropCarriedPowerUp( asteroid ) {
+  if ( asteroid.powerUp ) powerUps.push( { x: asteroid.x, y: asteroid.y, type: asteroid.powerUp } );
+}
+
+// cauen en vertical; la nau els agafa també durant la invulnerabilitat
+function updatePowerUps() {
+  const remaining = [];
+  const collected = [];
+  for ( const powerUp of powerUps ) {
+    powerUp.y += POWER_UP_FALL_SPEED;
+    if ( Math.hypot( ship.x - powerUp.x, ship.y - powerUp.y ) < SHIP_HIT_RADIUS + POWER_UP_RADIUS ) {
+      collected.push( powerUp.type );
+    } else if ( powerUp.y - POWER_UP_RADIUS < CANVAS_HEIGHT ) {
+      remaining.push( powerUp );
+    }
+  }
+  powerUps = remaining;
+  // els efectes s'apliquen fora del bucle: la bomba afegeix power-ups i buida els asteroides
+  collected.forEach( collectPowerUp );
+}
+
+function collectPowerUp( type ) {
+  if ( type === 'extraLife' ) {
+    lives = Math.min( lives + 1, MAX_LIVES );
+  } else if ( type === 'tripleShot' ) {
+    // agafar-ne un altre amb l'efecte actiu reinicia la durada sencera, no l'acumula
+    tripleShotFrames = TRIPLE_SHOT_DURATION_FRAMES;
+  } else if ( type === 'shield' ) {
+    shieldFrames = SHIELD_DURATION_FRAMES;
+  } else if ( type === 'bomb' ) {
+    detonateBomb();
+  }
+}
+
+// tots els asteroides es destrueixen sencers (sense fragments) i sumen els punts de la seva mida
+function detonateBomb() {
+  for ( const asteroid of asteroids ) {
+    score += ASTEROID_SIZES[ asteroid.size ].points;
+    dropCarriedPowerUp( asteroid );
+  }
+  asteroids = [];
 }
 
 // un xoc resta una vida, destrueix l'asteroide sense punts i dona uns segons d'invulnerabilitat
@@ -230,7 +339,14 @@ function handleShipHit() {
     Math.hypot( ship.x - asteroid.x, ship.y - asteroid.y ) < asteroid.radius + SHIP_HIT_RADIUS );
   if ( !hit ) return;
 
+  dropCarriedPowerUp( hit );
   asteroids.splice( asteroids.indexOf( hit ), 1 );
+  // l'escut absorbeix el xoc i es gasta; la invulnerabilitat és la mateixa
+  if ( shieldFrames > 0 ) {
+    shieldFrames = 0;
+    ship.invulnerableFrames = INVULNERABLE_FRAMES;
+    return;
+  }
   lives--;
   if ( lives <= 0 ) {
     endGame( 'lost' );
@@ -244,6 +360,7 @@ function updateLevelTimer() {
   if ( ++levelFrames < LEVEL_DURATION_FRAMES ) return;
   asteroids = [];
   bullets = [];
+  powerUps = [];
   if ( level === TOTAL_LEVELS ) endGame( 'won' );
   else gameState = 'levelComplete';
 }
@@ -254,6 +371,7 @@ function startNextLevel() {
   levelFrames = 0;
   spawnFrames = LEVELS[ level - 1 ].spawnIntervalFrames;
   fireCooldown = 0;
+  createPowerUpSchedule();
   resetShip();
   gameState = 'playing';
 }
@@ -274,12 +392,71 @@ function isOverGamesButton( x, y ) {
 
 function update() {
   if ( gameState !== 'playing' ) return;
+  // només avança en joc: en pausa i a «Nivell superat» el comptador s'atura
+  if ( tripleShotFrames > 0 ) tripleShotFrames--;
+  if ( shieldFrames > 0 ) shieldFrames--;
   updateShip();
   updateBullets();
   updateAsteroids();
   handleBulletHits();
   handleShipHit();
-  if ( gameState === 'playing' ) updateLevelTimer();
+  if ( gameState !== 'playing' ) return;
+  updatePowerUps();
+  updateLevelTimer();
+}
+
+// cercle del color del tipus; la icona de cada tipus es dibuixa a dins
+function drawPowerUps() {
+  ctx.lineWidth = 2;
+  for ( const powerUp of powerUps ) {
+    ctx.strokeStyle = POWER_UP_TYPES[ powerUp.type ].color;
+    ctx.beginPath();
+    ctx.arc( powerUp.x, powerUp.y, POWER_UP_RADIUS, 0, Math.PI * 2 );
+    ctx.stroke();
+    drawPowerUpIcon( powerUp.type, powerUp.x, powerUp.y, POWER_UP_RADIUS * 0.6 );
+  }
+}
+
+// icona centrada a (x, y) que cap en un quadrat de costat 2 * size; també serveix per al HUD
+function drawPowerUpIcon( type, x, y, size ) {
+  const color = POWER_UP_TYPES[ type ].color;
+  ctx.strokeStyle = color;
+  ctx.fillStyle = color;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  if ( type === 'tripleShot' ) {
+    // tres traços en ventall que surten d'un mateix punt de baix
+    for ( const dx of [ -size, 0, size ] ) {
+      ctx.moveTo( x, y + size );
+      ctx.lineTo( x + dx, y - size );
+    }
+    ctx.stroke();
+  } else if ( type === 'shield' ) {
+    // escut: part de dalt plana i punta a baix
+    ctx.moveTo( x - size, y - size );
+    ctx.lineTo( x + size, y - size );
+    ctx.lineTo( x + size, y );
+    ctx.quadraticCurveTo( x + size, y + size * 0.6, x, y + size );
+    ctx.quadraticCurveTo( x - size, y + size * 0.6, x - size, y );
+    ctx.closePath();
+    ctx.fill();
+  } else if ( type === 'extraLife' ) {
+    // la silueta de la nau
+    ctx.moveTo( x, y - size );
+    ctx.lineTo( x + size * 0.8, y + size );
+    ctx.lineTo( x, y + size * 0.5 );
+    ctx.lineTo( x - size * 0.8, y + size );
+    ctx.closePath();
+    ctx.fill();
+  } else if ( type === 'bomb' ) {
+    // bola desplaçada avall i metxa corbada cap a la dreta
+    ctx.arc( x - size * 0.15, y + size * 0.25, size * 0.75, 0, Math.PI * 2 );
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo( x + size * 0.3, y - size * 0.35 );
+    ctx.quadraticCurveTo( x + size * 0.5, y - size, x + size, y - size );
+    ctx.stroke();
+  }
 }
 
 function drawAsteroids() {
@@ -299,14 +476,16 @@ function drawAsteroids() {
   }
 }
 
-// (x, y) és la punta del tret
+// (x, y) és la punta del tret; la cua s'estén en sentit contrari a la direcció
 function drawBullets() {
   ctx.strokeStyle = BULLET_COLOR;
   ctx.lineWidth = 3;
   ctx.beginPath();
   for ( const bullet of bullets ) {
+    const speed = Math.hypot( bullet.vx, bullet.vy );
     ctx.moveTo( bullet.x, bullet.y );
-    ctx.lineTo( bullet.x, bullet.y + BULLET_LENGTH );
+    ctx.lineTo( bullet.x - bullet.vx / speed * BULLET_LENGTH,
+      bullet.y - bullet.vy / speed * BULLET_LENGTH );
   }
   ctx.stroke();
 }
@@ -324,6 +503,18 @@ function drawShip() {
   ctx.lineTo( ship.x - SHIP_WIDTH / 2, bottom );
   ctx.closePath();
   ctx.fill();
+}
+
+// bombolla al voltant de la nau; parpelleja quan li queden pocs segons
+function drawShield() {
+  if ( shieldFrames === 0 ) return;
+  if ( shieldFrames <= SHIELD_WARNING_FRAMES &&
+    Math.floor( shieldFrames / BLINK_PERIOD_FRAMES ) % 2 === 1 ) return;
+  ctx.strokeStyle = POWER_UP_TYPES.shield.color;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc( ship.x, ship.y, SHIELD_RADIUS, 0, Math.PI * 2 );
+  ctx.stroke();
 }
 
 function getRemainingSeconds() {
@@ -352,10 +543,28 @@ function drawHUD() {
   ctx.textAlign = 'center';
   ctx.fillText( `Nivell ${ level } · ${ getRemainingSeconds() } s`, CANVAS_WIDTH / 2, HUD_MARGIN );
 
+  // fins a MAX_LIVES icones: ocupen 5 * 22 px des de la dreta, lluny del text central
   for ( let i = 0; i < lives; i++ ) {
     const x = CANVAS_WIDTH - HUD_MARGIN - ( i + 1 ) * ( LIFE_ICON_SIZE + 6 ) + 6;
     drawLifeIcon( x, HUD_MARGIN );
   }
+
+  drawActiveEffects();
+}
+
+// sota la puntuació, una línia per efecte amb durada actiu: icona + segons restants
+function drawActiveEffects() {
+  const effects = [ [ 'tripleShot', tripleShotFrames ], [ 'shield', shieldFrames ] ]
+    .filter( ( [ , frames ] ) => frames > 0 );
+  ctx.font = '16px sans-serif';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  effects.forEach( ( [ type, frames ], i ) => {
+    const y = HUD_MARGIN + HUD_EFFECT_TOP + i * HUD_EFFECT_LINE_HEIGHT;
+    drawPowerUpIcon( type, HUD_MARGIN + HUD_EFFECT_ICON_SIZE, y, HUD_EFFECT_ICON_SIZE );
+    ctx.fillStyle = '#fff';
+    ctx.fillText( `${ Math.ceil( frames / FPS ) } s`, HUD_MARGIN + HUD_EFFECT_ICON_SIZE * 2 + 8, y );
+  } );
 }
 
 function drawOverlayText( title, subtitle ) {
@@ -428,8 +637,10 @@ function gameLoop() {
   ctx.clearRect( 0, 0, CANVAS_WIDTH, CANVAS_HEIGHT );
 
   drawAsteroids();
+  drawPowerUps();
   drawBullets();
   drawShip();
+  drawShield();
   drawHUD();
   drawOverlay();
 

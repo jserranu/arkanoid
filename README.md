@@ -50,6 +50,15 @@ Jocs fets amb HTML5 Canvas i JavaScript pur, sense dependències ni eines de bui
 
 Els asteroides cauen en vertical o en diagonal; en disparar-los, els grans es divideixen en 2 mitjans i els mitjans en 2 petits (20/50/100 punts). 3 vides: es perd una vida quan un asteroide toca la nau. 5 nivells de 60 s, cada un amb més asteroides i més ràpids. Rànquing Top 10 propi i la mateixa selecció de jugador que l'Arkanoid.
 
+**Power-ups:** a cada nivell, 5 asteroides grans (sense cap marca que els distingeixi) amaguen un power-up que cau quan es destrueixen; la nau l'agafa tocant-lo. N'hi ha 2 de tret triple i 1 de cada un dels altres:
+
+- **Tret triple** (groc): durant 10 s cada tret surt en 3 direccions, en ventall.
+- **Escut** (cian): absorbeix un xoc sense perdre vida; dura com a màxim 30 s i parpelleja els darrers 3 s.
+- **Vida extra** (verd): +1 vida, fins a un màxim de 5.
+- **Bomba** (vermell): destrueix tots els asteroides en pantalla, sencers, i en suma els punts.
+
+El tret triple i l'escut es mantenen en perdre una vida i en passar de nivell, i el HUD en mostra els segons restants sota la puntuació.
+
 ## Puntuacions
 
 Des del menú, l'enllaç **Puntuacions** obre `scores/index.html`, una pàgina de només consulta amb una pestanya per joc i la taula del seu Top 10 (#, nom, punts, nivell i data). **Fletxes esquerra/dreta** o clic per canviar de joc; **Escape** o l'enllaç «Tornar al menú» per tornar.
