@@ -1,7 +1,7 @@
 const CANVAS_WIDTH = 800;
 const CANVAS_HEIGHT = 600;
 
-const TOTAL_LEVELS = 5;
+const TOTAL_LEVELS = 10;
 const FPS = 60;
 const LEVEL_DURATION_FRAMES = 60 * FPS;
 const INITIAL_LIVES = 3;
@@ -20,7 +20,7 @@ const INVULNERABLE_FRAMES = 120;                 // 2 s
 const BLINK_PERIOD_FRAMES = 6;
 const BULLET_SPEED = 9;
 const BULLET_LENGTH = 10;
-const BULLET_COLOR = '#ffeb3b';
+const BULLET_COLOR = '#fff';
 const FIRE_COOLDOWN_FRAMES = 15;                 // 4 trets/s
 const ASTEROID_SIZES = {
   large: { radius: 40, points: 20, splitsInto: 'medium' },
@@ -50,6 +50,27 @@ const POWER_UP_TYPES = {
   extraLife: { color: '#66bb6a' },
   bomb: { color: '#ef5350' }
 };
+const QUIZ_QUESTION_COUNT = 3;
+const QUIZ_TIME_FRAMES = 20 * FPS;
+const QUIZ_RESULT_LOCK_FRAMES = 30;                      // evita que l'Enter de l'última resposta tanqui el resultat
+const QUIZ_TRIGGER_FRAME = LEVEL_DURATION_FRAMES / 2;    // meitat del nivell
+const QUIZ_OPTION_LABELS = [ 'A', 'B', 'C', 'D' ];
+const AUTONOMOUS_CITIES = [ 'Ceuta', 'Melilla' ];        // només surten com a opcions, mai com a subjecte
+const HOMING_DURATION_FRAMES = 30 * FPS;
+const HOMING_TURN_RATE = 0.08;                           // gir màxim de les bales teledirigides, en radians/frame
+const HOMING_BULLET_COLOR = '#ffeb3b';
+const SKILL_ICON_COLOR = '#ff9800';
+const RED_ASTEROID_FIRST_LEVEL = 5;
+const RED_ASTEROID_BASE_CHANCE = 0.10;                   // probabilitat al primer nivell amb vermells
+const RED_ASTEROID_CHANCE_PER_LEVEL = 0.05;
+const RED_ASTEROID_BOUNCE_FRAMES = 10 * FPS;             // temps que reboten a baix
+const RED_ASTEROID_POINTS_FACTOR = 2;
+const RED_ASTEROID_COLOR = '#ef5350';
+const QUIZ_OPTION_LEFT = 200;
+const QUIZ_OPTION_WIDTH = 400;
+const QUIZ_OPTION_HEIGHT = 44;
+const QUIZ_OPTION_GAP = 12;
+const QUIZ_OPTIONS_TOP = 260;
 // Identificador del joc a la taula scores de Supabase (ha de coincidir amb shared/games.js)
 const RANKING_GAME_ID = 'starship';
 const RANKING_TABLE_TOP = 150;
@@ -60,7 +81,13 @@ const LEVELS = [
   { spawnIntervalFrames: 84, minSpeed: 1.8, maxSpeed: 2.8 },
   { spawnIntervalFrames: 72, minSpeed: 2.1, maxSpeed: 3.1 },
   { spawnIntervalFrames: 60, minSpeed: 2.4, maxSpeed: 3.4 },
-  { spawnIntervalFrames: 48, minSpeed: 2.7, maxSpeed: 3.7 }
+  { spawnIntervalFrames: 48, minSpeed: 2.7, maxSpeed: 3.7 },
+  // 6-10: la mateixa progressió, amb l'interval baixant 4 frames per nivell
+  { spawnIntervalFrames: 44, minSpeed: 3.0, maxSpeed: 4.0 },
+  { spawnIntervalFrames: 40, minSpeed: 3.3, maxSpeed: 4.3 },
+  { spawnIntervalFrames: 36, minSpeed: 3.6, maxSpeed: 4.6 },
+  { spawnIntervalFrames: 32, minSpeed: 3.9, maxSpeed: 4.9 },
+  { spawnIntervalFrames: 28, minSpeed: 4.2, maxSpeed: 5.2 }
 ];
 // tecles de moviment (e.code, independent de la distribució del teclat) → direcció
 const MOVE_KEYS = {
@@ -73,7 +100,7 @@ const MOVE_KEYS = {
 let canvas;
 let ctx;
 
-// 'loading', 'loadError', 'choosePlayer', 'playing', 'paused', 'levelComplete', 'won', 'lost'
+// 'loading', 'loadError', 'choosePlayer', 'playing', 'paused', 'quiz', 'levelComplete', 'won', 'lost'
 let gameState = 'loading';
 let score;
 let lives;
@@ -88,6 +115,12 @@ let powerUpSchedule;      // [{ frame, type }] ordenat per frame; es buida a mes
 let powerUps;             // power-ups en caiguda: { x, y, type }
 let tripleShotFrames;     // frames restants del tret triple (0 = inactiu)
 let shieldFrames;         // frames restants de l'escut (0 = inactiu o gastat)
+let skillCount;           // habilitats de bales teledirigides acumulades (>= 0)
+let homingFrames;         // frames restants de l'efecte teledirigit (0 = inactiu)
+let quizDoneThisLevel;    // true un cop disparat el qüestionari d'aquest nivell
+// qüestionari actiu: { questions: [{ text, options, answer, given }], index, selected,
+//   framesRemaining, phase: 'answering' | 'result', success, resultLockFrames }
+let quiz = null;
 const keysPressed = new Set();
 let gamesButtonHovered = false;
 let playerName = '';
@@ -179,6 +212,10 @@ function createInitialState() {
   powerUps = [];
   tripleShotFrames = 0;
   shieldFrames = 0;
+  skillCount = 0;
+  homingFrames = 0;
+  quizDoneThisLevel = false;
+  quiz = null;
   createPowerUpSchedule();
 }
 
@@ -198,11 +235,96 @@ function createPowerUpSchedule() {
   powerUpSchedule = frames.map( ( frame, i ) => ( { frame, type: types[ i ] } ) );
 }
 
+// còpia barrejada (Fisher-Yates)
+function shuffled( items ) {
+  const result = [ ...items ];
+  for ( let i = result.length - 1; i > 0; i-- ) {
+    const j = Math.floor( Math.random() * ( i + 1 ) );
+    [ result[ i ], result[ j ] ] = [ result[ j ], result[ i ] ];
+  }
+  return result;
+}
+
+function provincesOf( community ) {
+  return PROVINCES.filter( ( p ) => p.community === community );
+}
+
+// noms que en català porten article davant ('el' es contrau: del, al)
+const PLACE_ARTICLES = { 'País Basc': 'el', 'Comunitat Valenciana': 'la', 'Illes Balears': 'les', 'Canàries': 'les' };
+
+// «de» o «a» davant d'un topònim: d'Astúries, de les Illes Balears, al País Basc…
+function withPreposition( preposition, name ) {
+  const article = PLACE_ARTICLES[ name ];
+  if ( article === 'el' ) return `${ preposition === 'de' ? 'del' : 'al' } ${ name }`;
+  if ( article ) return `${ preposition } ${ article } ${ name }`;
+  if ( preposition === 'de' && /^[aeiouàèéíòóúh]/i.test( name ) ) return `d'${ name }`;
+  return `${ preposition } ${ name }`;
+}
+
+// les comunitats d'una sola província i les ciutats autònomes donarien preguntes trivials
+function isQuizSubject( p ) {
+  return !AUTONOMOUS_CITIES.includes( p.province ) && provincesOf( p.community ).length > 1;
+}
+
+// 4 opcions barrejades: la correcta i 3 distractors diferents entre ells
+function createQuestion( text, correct, pool ) {
+  const distractors = shuffled( [ ...new Set( pool ) ].filter( ( o ) => o !== correct ) ).slice( 0, 3 );
+  const options = shuffled( [ correct, ...distractors ] );
+  return { text, options, answer: options.indexOf( correct ), given: null };
+}
+
+// generadors per tipus: retornen null si no queda cap subjecte sense fer servir
+const QUIZ_QUESTION_BUILDERS = {
+  capital( used ) {
+    const p = shuffled( PROVINCES ).find( ( c ) => c.capital !== c.province &&
+      !AUTONOMOUS_CITIES.includes( c.province ) && !used.has( `p:${ c.province }` ) );
+    if ( !p ) return null;
+    used.add( `p:${ p.province }` );
+    return createQuestion( `Quina és la capital ${ withPreposition( 'de', p.province ) }?`, p.capital, PROVINCES.map( ( c ) => c.capital ) );
+  },
+  community( used ) {
+    const p = shuffled( PROVINCES ).find( ( c ) => isQuizSubject( c ) && !used.has( `p:${ c.province }` ) );
+    if ( !p ) return null;
+    used.add( `p:${ p.province }` );
+    return createQuestion( `A quina comunitat pertany ${ p.province }?`, p.community, PROVINCES.map( ( c ) => c.community ) );
+  },
+  provinceOf( used ) {
+    const p = shuffled( PROVINCES ).find( ( c ) => isQuizSubject( c ) && !used.has( `c:${ c.community }` ) );
+    if ( !p ) return null;
+    used.add( `c:${ p.community }` );
+    const others = PROVINCES.filter( ( c ) => c.community !== p.community ).map( ( c ) => c.province );
+    return createQuestion( `Quina d'aquestes províncies pertany ${ withPreposition( 'a', p.community ) }?`, p.province, others );
+  }
+};
+
+// tipus a l'atzar per a cada pregunta; si un tipus s'ha quedat sense subjectes, se'n prova un altre
+function generateQuizQuestions() {
+  const used = new Set();
+  const questions = [];
+  while ( questions.length < QUIZ_QUESTION_COUNT ) {
+    for ( const type of shuffled( Object.keys( QUIZ_QUESTION_BUILDERS ) ) ) {
+      const question = QUIZ_QUESTION_BUILDERS[ type ]( used );
+      if ( question ) {
+        questions.push( question );
+        break;
+      }
+    }
+  }
+  return questions;
+}
+
 // forma irregular fixa: un factor de radi per vèrtex, repartits en angles iguals
-function createAsteroid( size, x, y, vx, vy ) {
+// red: rebota a les 4 vores; bounceFrames: frames que li queden de rebot a baix
+function createAsteroid( size, x, y, vx, vy, red = false, bounceFrames = 0 ) {
   const shape = [];
   for ( let i = 0; i < ASTEROID_VERTICES; i++ ) shape.push( randomBetween( ASTEROID_MIN_ROUNDNESS, 1 ) );
-  return { x, y, vx, vy, size, radius: ASTEROID_SIZES[ size ].radius, shape, powerUp: null };
+  return { x, y, vx, vy, size, radius: ASTEROID_SIZES[ size ].radius, shape, powerUp: null, red, bounceFrames };
+}
+
+// 0 abans del primer nivell amb vermells; després creix a cada nivell
+function getRedAsteroidChance() {
+  if ( level < RED_ASTEROID_FIRST_LEVEL ) return 0;
+  return RED_ASTEROID_BASE_CHANCE + RED_ASTEROID_CHANCE_PER_LEVEL * ( level - RED_ASTEROID_FIRST_LEVEL );
 }
 
 // asteroide gran per sobre del canvas, en vertical o en diagonal (50 %)
@@ -216,9 +338,11 @@ function spawnAsteroid() {
   }
   const radius = ASTEROID_SIZES.large.radius;
   const x = randomBetween( radius, CANVAS_WIDTH - radius );
-  const asteroid = createAsteroid( 'large', x, -radius, speed * Math.sin( angle ), speed * Math.cos( angle ) );
-  // el primer gran que neix a partir del moment següent del calendari en queda portador
-  if ( powerUpSchedule.length > 0 && levelFrames >= powerUpSchedule[ 0 ].frame ) {
+  const red = Math.random() < getRedAsteroidChance();
+  const asteroid = createAsteroid( 'large', x, -radius, speed * Math.sin( angle ), speed * Math.cos( angle ),
+    red, red ? RED_ASTEROID_BOUNCE_FRAMES : 0 );
+  // el primer gran (no vermell) que neix a partir del moment següent del calendari en queda portador
+  if ( !red && powerUpSchedule.length > 0 && levelFrames >= powerUpSchedule[ 0 ].frame ) {
     asteroid.powerUp = powerUpSchedule.shift().type;
   }
   asteroids.push( asteroid );
@@ -236,6 +360,13 @@ function updateAsteroids() {
     // rebot a les parets laterals (els verticals tenen vx = 0 i no hi arriben)
     if ( asteroid.x - asteroid.radius < 0 && asteroid.vx < 0 ) asteroid.vx = -asteroid.vx;
     if ( asteroid.x + asteroid.radius > CANVAS_WIDTH && asteroid.vx > 0 ) asteroid.vx = -asteroid.vx;
+    if ( !asteroid.red ) continue;
+    // vermells: rebot a dalt sempre (només pujant, per poder entrar des de dalt) i a baix mentre dura
+    if ( asteroid.y - asteroid.radius < 0 && asteroid.vy < 0 ) asteroid.vy = -asteroid.vy;
+    if ( asteroid.bounceFrames > 0 ) {
+      asteroid.bounceFrames--;
+      if ( asteroid.y + asteroid.radius > CANVAS_HEIGHT && asteroid.vy > 0 ) asteroid.vy = -asteroid.vy;
+    }
   }
   // els que surten per baix desapareixen sense penalització
   asteroids = asteroids.filter( ( asteroid ) => asteroid.y - asteroid.radius < CANVAS_HEIGHT );
@@ -282,12 +413,44 @@ function updateBullets() {
   }
 
   for ( const bullet of bullets ) {
+    if ( bullet.homing ) steerHomingBullet( bullet );
     bullet.x += bullet.vx;
     bullet.y += bullet.vy;
   }
-  // els trets diagonals també poden sortir pels costats
+  // els trets diagonals poden sortir pels costats, i els teledirigits també per baix
   bullets = bullets.filter( ( bullet ) => bullet.y + BULLET_LENGTH > 0 &&
+    bullet.y - BULLET_LENGTH < CANVAS_HEIGHT &&
     bullet.x + BULLET_LENGTH > 0 && bullet.x - BULLET_LENGTH < CANVAS_WIDTH );
+}
+
+// gira la bala com a màxim HOMING_TURN_RATE cap a l'asteroide més proper que té per sobre,
+// mantenint la velocitat; sense cap objectiu continua recta
+function steerHomingBullet( bullet ) {
+  let target = null;
+  let bestDistance = Infinity;
+  for ( const asteroid of asteroids ) {
+    if ( asteroid.y >= bullet.y ) continue;
+    const distance = Math.hypot( asteroid.x - bullet.x, asteroid.y - bullet.y );
+    if ( distance < bestDistance ) {
+      bestDistance = distance;
+      target = asteroid;
+    }
+  }
+  if ( !target ) return;
+
+  const current = Math.atan2( bullet.vy, bullet.vx );
+  let delta = Math.atan2( target.y - bullet.y, target.x - bullet.x ) - current;
+  delta = Math.atan2( Math.sin( delta ), Math.cos( delta ) );   // normalitzat a [-π, π]
+  const angle = current + Math.max( -HOMING_TURN_RATE, Math.min( HOMING_TURN_RATE, delta ) );
+  bullet.vx = BULLET_SPEED * Math.cos( angle );
+  bullet.vy = BULLET_SPEED * Math.sin( angle );
+}
+
+// gasta una habilitat; amb l'efecte actiu o sense habilitats no fa res
+function activateHoming() {
+  if ( skillCount === 0 || homingFrames > 0 ) return;
+  skillCount--;
+  homingFrames = HOMING_DURATION_FRAMES;
 }
 
 // tret des de la punta de la nau; angle 0 és recte amunt i els positius desvien cap a la dreta
@@ -296,7 +459,9 @@ function createBullet( angle ) {
     x: ship.x,
     y: ship.y - SHIP_HEIGHT / 2,
     vx: BULLET_SPEED * Math.sin( angle ),
-    vy: -BULLET_SPEED * Math.cos( angle )
+    vy: -BULLET_SPEED * Math.cos( angle ),
+    // es fixa en crear-la: no deixa de perseguir a mig vol quan s'acaba l'efecte
+    homing: homingFrames > 0
   };
 }
 
@@ -308,8 +473,16 @@ function splitAsteroid( asteroid ) {
   const angle = Math.atan2( asteroid.vx, asteroid.vy );
   return [ -FRAGMENT_SPREAD_ANGLE, FRAGMENT_SPREAD_ANGLE ].map( ( spread ) =>
     createAsteroid( nextSize, asteroid.x, asteroid.y,
-      speed * Math.sin( angle + spread ), speed * Math.cos( angle + spread ) )
+      speed * Math.sin( angle + spread ), speed * Math.cos( angle + spread ),
+      // els fragments d'un vermell són vermells i hereten el temps de rebot que li quedava
+      asteroid.red, asteroid.bounceFrames )
   );
+}
+
+// els vermells valen el doble que un gris de la mateixa mida
+function getAsteroidPoints( asteroid ) {
+  const points = ASTEROID_SIZES[ asteroid.size ].points;
+  return asteroid.red ? points * RED_ASTEROID_POINTS_FACTOR : points;
 }
 
 // cada tret (la seva punta) destrueix com a màxim un asteroide
@@ -322,7 +495,7 @@ function handleBulletHits() {
       remainingBullets.push( bullet );
       continue;
     }
-    score += ASTEROID_SIZES[ hit.size ].points;
+    score += getAsteroidPoints( hit );
     dropCarriedPowerUp( hit );
     asteroids.splice( asteroids.indexOf( hit ), 1, ...splitAsteroid( hit ) );
   }
@@ -367,7 +540,7 @@ function collectPowerUp( type ) {
 // tots els asteroides es destrueixen sencers (sense fragments) i sumen els punts de la seva mida
 function detonateBomb() {
   for ( const asteroid of asteroids ) {
-    score += ASTEROID_SIZES[ asteroid.size ].points;
+    score += getAsteroidPoints( asteroid );
     dropCarriedPowerUp( asteroid );
   }
   asteroids = [];
@@ -400,8 +573,11 @@ function handleShipHit() {
 }
 
 // en esgotar el temps es buida la pantalla; després del darrer nivell, victòria
+// a la meitat del nivell, un sol cop, s'atura per fer el qüestionari
 function updateLevelTimer() {
-  if ( ++levelFrames < LEVEL_DURATION_FRAMES ) return;
+  levelFrames++;
+  if ( levelFrames >= QUIZ_TRIGGER_FRAME && !quizDoneThisLevel ) startQuiz();
+  if ( levelFrames < LEVEL_DURATION_FRAMES ) return;
   asteroids = [];
   bullets = [];
   powerUps = [];
@@ -415,6 +591,7 @@ function startNextLevel() {
   levelFrames = 0;
   spawnFrames = LEVELS[ level - 1 ].spawnIntervalFrames;
   fireCooldown = 0;
+  quizDoneThisLevel = false;
   createPowerUpSchedule();
   resetShip();
   gameState = 'playing';
@@ -435,10 +612,83 @@ function isOverGamesButton( x, y ) {
     y >= GAMES_BUTTON.y && y <= GAMES_BUTTON.y + GAMES_BUTTON.height;
 }
 
+// el joc queda congelat; les tecles premudes no han de moure la nau en tornar
+function startQuiz() {
+  quizDoneThisLevel = true;
+  keysPressed.clear();
+  quiz = {
+    questions: generateQuizQuestions(),
+    index: 0,
+    selected: 0,
+    framesRemaining: QUIZ_TIME_FRAMES,
+    phase: 'answering',
+    success: false,
+    resultLockFrames: 0
+  };
+  gameState = 'quiz';
+}
+
+function updateQuiz() {
+  if ( quiz.phase === 'answering' && --quiz.framesRemaining <= 0 ) finishQuiz();
+  else if ( quiz.phase === 'result' && quiz.resultLockFrames > 0 ) quiz.resultLockFrames--;
+}
+
+function submitQuizAnswer( option ) {
+  quiz.questions[ quiz.index ].given = option;
+  quiz.index++;
+  quiz.selected = 0;
+  if ( quiz.index === QUIZ_QUESTION_COUNT ) finishQuiz();
+}
+
+// cal encertar-les totes dins del temps; les no respostes (given null) compten com a errades
+function finishQuiz() {
+  quiz.success = quiz.questions.every( ( q ) => q.given === q.answer );
+  // per al missatge: fallar sense habilitats no en pot restar cap
+  quiz.skillLost = !quiz.success && skillCount > 0;
+  skillCount = quiz.success ? skillCount + 1 : Math.max( 0, skillCount - 1 );
+  quiz.phase = 'result';
+  quiz.resultLockFrames = QUIZ_RESULT_LOCK_FRAMES;
+}
+
+// el bloqueig evita que l'Enter o el clic de l'última resposta tanqui el resultat sense veure'l
+function resumeFromQuiz() {
+  if ( quiz.resultLockFrames > 0 ) return;
+  quiz = null;
+  gameState = 'playing';
+}
+
+function handleQuizKey( e ) {
+  if ( [ 'ArrowUp', 'ArrowDown', 'Enter', 'Space' ].includes( e.code ) ) e.preventDefault();
+  if ( quiz.phase === 'result' ) {
+    if ( e.code === 'Enter' && !e.repeat ) resumeFromQuiz();
+    return;
+  }
+  const count = QUIZ_OPTION_LABELS.length;
+  if ( e.code === 'ArrowUp' ) quiz.selected = ( quiz.selected + count - 1 ) % count;
+  else if ( e.code === 'ArrowDown' ) quiz.selected = ( quiz.selected + 1 ) % count;
+  else if ( e.code === 'Enter' && !e.repeat ) submitQuizAnswer( quiz.selected );
+}
+
+function getQuizOptionTop( i ) {
+  return QUIZ_OPTIONS_TOP + i * ( QUIZ_OPTION_HEIGHT + QUIZ_OPTION_GAP );
+}
+
+// índex de l'opció sota el punt, o -1
+function getQuizOptionAt( x, y ) {
+  if ( x < QUIZ_OPTION_LEFT || x > QUIZ_OPTION_LEFT + QUIZ_OPTION_WIDTH ) return -1;
+  return QUIZ_OPTION_LABELS.findIndex( ( _, i ) => y >= getQuizOptionTop( i ) &&
+    y <= getQuizOptionTop( i ) + QUIZ_OPTION_HEIGHT );
+}
+
 function update() {
+  if ( gameState === 'quiz' ) {
+    updateQuiz();
+    return;
+  }
   if ( gameState !== 'playing' ) return;
   // només avança en joc: en pausa i a «Nivell superat» el comptador s'atura
   if ( tripleShotFrames > 0 ) tripleShotFrames--;
+  if ( homingFrames > 0 ) homingFrames--;
   if ( shieldFrames > 0 ) shieldFrames--;
   updateShip();
   updateBullets();
@@ -505,9 +755,9 @@ function drawPowerUpIcon( type, x, y, size ) {
 }
 
 function drawAsteroids() {
-  ctx.strokeStyle = ASTEROID_COLOR;
   ctx.lineWidth = 2;
   for ( const asteroid of asteroids ) {
+    ctx.strokeStyle = asteroid.red ? RED_ASTEROID_COLOR : ASTEROID_COLOR;
     ctx.beginPath();
     asteroid.shape.forEach( ( factor, i ) => {
       const angle = i / ASTEROID_VERTICES * Math.PI * 2;
@@ -522,17 +772,21 @@ function drawAsteroids() {
 }
 
 // (x, y) és la punta del tret; la cua s'estén en sentit contrari a la direcció
+// un path per color: trets normals i teledirigits
 function drawBullets() {
-  ctx.strokeStyle = BULLET_COLOR;
   ctx.lineWidth = 3;
-  ctx.beginPath();
-  for ( const bullet of bullets ) {
-    const speed = Math.hypot( bullet.vx, bullet.vy );
-    ctx.moveTo( bullet.x, bullet.y );
-    ctx.lineTo( bullet.x - bullet.vx / speed * BULLET_LENGTH,
-      bullet.y - bullet.vy / speed * BULLET_LENGTH );
+  for ( const homing of [ false, true ] ) {
+    ctx.strokeStyle = homing ? HOMING_BULLET_COLOR : BULLET_COLOR;
+    ctx.beginPath();
+    for ( const bullet of bullets ) {
+      if ( bullet.homing !== homing ) continue;
+      const speed = Math.hypot( bullet.vx, bullet.vy );
+      ctx.moveTo( bullet.x, bullet.y );
+      ctx.lineTo( bullet.x - bullet.vx / speed * BULLET_LENGTH,
+        bullet.y - bullet.vy / speed * BULLET_LENGTH );
+    }
+    ctx.stroke();
   }
-  ctx.stroke();
 }
 
 function drawShip() {
@@ -594,10 +848,31 @@ function drawHUD() {
     drawLifeIcon( x, HUD_MARGIN );
   }
 
+  drawSkillsHud();
   drawActiveEffects();
 }
 
-// sota la puntuació, una línia per efecte amb durada actiu: icona + segons restants
+// primera línia sota la puntuació (sempre visible): requadre amb «V», habilitats i,
+// amb l'efecte teledirigit actiu, els segons restants entre parèntesis
+function drawSkillsHud() {
+  const size = HUD_EFFECT_ICON_SIZE * 2;
+  const y = HUD_MARGIN + HUD_EFFECT_TOP;
+  ctx.fillStyle = SKILL_ICON_COLOR;
+  ctx.fillRect( HUD_MARGIN, y - size / 2, size, size );
+  ctx.fillStyle = '#000';
+  ctx.font = 'bold 12px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText( 'V', HUD_MARGIN + size / 2, y + 1 );
+
+  const remaining = homingFrames > 0 ? ` (${ Math.ceil( homingFrames / FPS ) } s)` : '';
+  ctx.fillStyle = '#fff';
+  ctx.font = '16px sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText( `${ skillCount }${ remaining }`, HUD_MARGIN + size + 8, y );
+}
+
+// sota la línia d'habilitats, una línia per efecte amb durada actiu: icona + segons restants
 function drawActiveEffects() {
   const effects = [ [ 'tripleShot', tripleShotFrames ], [ 'shield', shieldFrames ] ]
     .filter( ( [ , frames ] ) => frames > 0 );
@@ -605,7 +880,7 @@ function drawActiveEffects() {
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
   effects.forEach( ( [ type, frames ], i ) => {
-    const y = HUD_MARGIN + HUD_EFFECT_TOP + i * HUD_EFFECT_LINE_HEIGHT;
+    const y = HUD_MARGIN + HUD_EFFECT_TOP + ( i + 1 ) * HUD_EFFECT_LINE_HEIGHT;
     drawPowerUpIcon( type, HUD_MARGIN + HUD_EFFECT_ICON_SIZE, y, HUD_EFFECT_ICON_SIZE );
     ctx.fillStyle = '#fff';
     ctx.fillText( `${ Math.ceil( frames / FPS ) } s`, HUD_MARGIN + HUD_EFFECT_ICON_SIZE * 2 + 8, y );
@@ -685,6 +960,74 @@ function drawLoadingScreen() {
   ctx.fillText( 'Prem Enter per reintentar', CANVAS_WIDTH / 2, CANVAS_HEIGHT / 2 + 40 );
 }
 
+// pregunta actual amb les 4 opcions; la seleccionada, ressaltada en groc
+function drawQuizScreen() {
+  ctx.fillStyle = 'rgba( 0, 0, 0, 0.85 )';
+  ctx.fillRect( 0, 0, CANVAS_WIDTH, CANVAS_HEIGHT );
+  if ( quiz.phase === 'result' ) {
+    drawQuizResult();
+    return;
+  }
+  const question = quiz.questions[ quiz.index ];
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#fff';
+  ctx.font = '20px sans-serif';
+  ctx.fillText( `Pregunta ${ quiz.index + 1 }/${ QUIZ_QUESTION_COUNT }`, CANVAS_WIDTH / 2, 120 );
+  ctx.fillStyle = '#ffeb3b';
+  ctx.fillText( `${ Math.ceil( quiz.framesRemaining / FPS ) } s`, CANVAS_WIDTH / 2, 155 );
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 22px sans-serif';
+  ctx.fillText( question.text, CANVAS_WIDTH / 2, 210 );
+
+  ctx.font = '20px sans-serif';
+  ctx.lineWidth = 2;
+  question.options.forEach( ( option, i ) => {
+    const top = getQuizOptionTop( i );
+    const selected = i === quiz.selected;
+    ctx.fillStyle = selected ? 'rgba(255, 235, 59, 0.2)' : 'rgba(255, 255, 255, 0.1)';
+    ctx.fillRect( QUIZ_OPTION_LEFT, top, QUIZ_OPTION_WIDTH, QUIZ_OPTION_HEIGHT );
+    ctx.strokeStyle = selected ? '#ffeb3b' : '#fff';
+    ctx.strokeRect( QUIZ_OPTION_LEFT, top, QUIZ_OPTION_WIDTH, QUIZ_OPTION_HEIGHT );
+    ctx.fillStyle = selected ? '#ffeb3b' : '#fff';
+    ctx.textAlign = 'left';
+    ctx.fillText( `${ QUIZ_OPTION_LABELS[ i ] }.  ${ option }`, QUIZ_OPTION_LEFT + 16, top + QUIZ_OPTION_HEIGHT / 2 );
+  } );
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#aaa';
+  ctx.font = '16px sans-serif';
+  ctx.fillText( '↑↓ per triar, Enter per respondre', CANVAS_WIDTH / 2, CANVAS_HEIGHT - 50 );
+}
+
+// missatge, les 3 preguntes amb ✓/✗ i la resposta correcta sota cadascuna
+function drawQuizResult() {
+  let message = 'Correcte! +1 habilitat';
+  if ( !quiz.success ) message = quiz.skillLost ? 'Error! −1 habilitat' : 'Error! Sense habilitats per perdre';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = 'bold 36px sans-serif';
+  ctx.fillStyle = quiz.success ? '#66bb6a' : '#ef5350';
+  ctx.fillText( message, CANVAS_WIDTH / 2, 110 );
+
+  quiz.questions.forEach( ( q, i ) => {
+    const y = 190 + i * 90;
+    const correct = q.given === q.answer;
+    ctx.font = '20px sans-serif';
+    ctx.fillStyle = correct ? '#66bb6a' : '#ef5350';
+    ctx.fillText( `${ correct ? '✓' : '✗' }  ${ q.text }`, CANVAS_WIDTH / 2, y );
+    ctx.font = '18px sans-serif';
+    ctx.fillStyle = '#ffeb3b';
+    ctx.fillText( `Resposta correcta: ${ q.options[ q.answer ] }`, CANVAS_WIDTH / 2, y + 32 );
+  } );
+
+  if ( quiz.resultLockFrames === 0 ) {
+    ctx.fillStyle = '#fff';
+    ctx.font = '20px sans-serif';
+    ctx.fillText( 'Prem Enter per continuar', CANVAS_WIDTH / 2, CANVAS_HEIGHT - 50 );
+  }
+}
+
 function drawOverlay() {
   if ( gameState === 'loading' || gameState === 'loadError' ) {
     drawLoadingScreen();
@@ -692,6 +1035,8 @@ function drawOverlay() {
     ctx.fillStyle = 'rgba( 0, 0, 0, 0.85 )';
     ctx.fillRect( 0, 0, CANVAS_WIDTH, CANVAS_HEIGHT );
     playerSelect.draw();
+  } else if ( gameState === 'quiz' ) {
+    drawQuizScreen();
   } else if ( gameState === 'paused' ) {
     drawOverlayText( 'PAUSA', 'Prem Espai o Enter per continuar' );
   } else if ( gameState === 'levelComplete' ) {
@@ -740,6 +1085,11 @@ function setupInput() {
       if ( e.code === 'Enter' ) loadData();
       return;
     }
+    // el qüestionari té prioritat: cap tecla arriba a keysPressed ni a les dreceres (P, Escape, V…)
+    if ( gameState === 'quiz' ) {
+      handleQuizKey( e );
+      return;
+    }
 
     if ( MOVE_KEYS[ e.code ] || e.code === 'Space' ) e.preventDefault();
     keysPressed.add( e.code );
@@ -748,6 +1098,8 @@ function setupInput() {
     const confirm = !e.repeat && ( e.code === 'Space' || e.code === 'Enter' );
     if ( gameState === 'playing' && ( e.code === 'KeyP' || e.code === 'Escape' ) ) {
       gameState = 'paused';
+    } else if ( gameState === 'playing' && e.code === 'KeyV' && !e.repeat ) {
+      activateHoming();
     } else if ( gameState === 'paused' && confirm ) {
       gameState = 'playing';
     } else if ( gameState === 'levelComplete' && confirm ) {
@@ -768,6 +1120,10 @@ function setupInput() {
   canvas.addEventListener( 'mousemove', ( e ) => {
     gamesButtonHovered = isGamesButtonVisible() && isOverGamesButton( ...getCanvasCoordinates( e ) );
     if ( gameState === 'choosePlayer' ) playerSelect.handleMouseMove( ...getCanvasCoordinates( e ) );
+    if ( gameState === 'quiz' && quiz.phase === 'answering' ) {
+      const option = getQuizOptionAt( ...getCanvasCoordinates( e ) );
+      if ( option !== -1 ) quiz.selected = option;
+    }
   } );
   canvas.addEventListener( 'click', ( e ) => {
     if ( isGamesButtonVisible() && isOverGamesButton( ...getCanvasCoordinates( e ) ) ) {
@@ -775,6 +1131,12 @@ function setupInput() {
       return;
     }
     if ( gameState === 'choosePlayer' ) playerSelect.handleClick( ...getCanvasCoordinates( e ) );
+    if ( gameState === 'quiz' && quiz.phase === 'answering' ) {
+      const option = getQuizOptionAt( ...getCanvasCoordinates( e ) );
+      if ( option !== -1 ) submitQuizAnswer( option );
+    } else if ( gameState === 'quiz' && quiz.phase === 'result' ) {
+      resumeFromQuiz();
+    }
   } );
 
   // Roda del ratolí: desplaça la llista de jugadors sense desplaçar la pàgina

@@ -51,10 +51,13 @@ Jocs fets amb HTML5 Canvas i JavaScript pur, sense dependències ni eines de bui
 
 - **Fletxes** o **WASD** per moure la nau per tota la pantalla (8 direccions).
 - Mantenir **Espai** per disparar.
+- **V** per gastar una habilitat de bales teledirigides (vegeu «Qüestionari de províncies»).
 - **P** o **Escape** per posar el joc en pausa; **Espai** o **Enter** per continuar o per passar de nivell.
 - Botó **Jocs** (amb el ratolí) a la selecció de jugador, a la pausa i a les pantalles finals per tornar al menú.
 
-Els asteroides cauen en vertical o en diagonal; en disparar-los, els grans es divideixen en 2 mitjans i els mitjans en 2 petits (20/50/100 punts). 3 vides: es perd una vida quan un asteroide toca la nau. 5 nivells de 60 s, cada un amb més asteroides i més ràpids. Rànquing Top 10 propi i la mateixa selecció de jugador que l'Arkanoid.
+Els asteroides cauen en vertical o en diagonal; en disparar-los, els grans es divideixen en 2 mitjans i els mitjans en 2 petits (20/50/100 punts). 3 vides: es perd una vida quan un asteroide toca la nau. 10 nivells de 60 s, cada un amb més asteroides i més ràpids. Els trets normals són blancs.
+
+**Asteroides vermells:** a partir del nivell 5, una part dels asteroides grans (del 10 % al nivell 5 fins al 35 % al 10) és vermella: durant 10 s reboten a les 4 vores de la pantalla i després surten per baix. Es divideixen en fragments també vermells, valen el doble de punts (40/100/200) i no porten mai power-up. Rànquing Top 10 propi i la mateixa selecció de jugador que l'Arkanoid.
 
 **Power-ups:** a cada nivell, 5 asteroides grans (sense cap marca que els distingeixi) amaguen un power-up que cau quan es destrueixen; la nau l'agafa tocant-lo. N'hi ha 2 de tret triple i 1 de cada un dels altres:
 
@@ -64,6 +67,8 @@ Els asteroides cauen en vertical o en diagonal; en disparar-los, els grans es di
 - **Bomba** (vermell): destrueix tots els asteroides en pantalla, sencers, i en suma els punts.
 
 El tret triple i l'escut es mantenen en perdre una vida i en passar de nivell, i el HUD en mostra els segons restants sota la puntuació.
+
+**Qüestionari de províncies:** als 30 s de cada nivell el joc s'atura i es fan 3 preguntes tipus test (A-D) sobre les províncies d'Espanya (capital, comunitat o quina província pertany a una comunitat), amb 20 s en total. Es respon amb **↑↓** i **Enter** o amb el ratolí. Encertar-les totes dona una habilitat; fallar-ne alguna o esgotar el temps en resta una. Al final es mostra la resposta correcta de cada pregunta. Amb **V** es gasta una habilitat i, durant 30 s, les bales (grogues) persegueixen l'asteroide més proper. Les habilitats s'acumulen durant la partida i el HUD les mostra sota la puntuació.
 
 ## Puntuacions
 
