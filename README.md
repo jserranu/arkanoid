@@ -1,17 +1,20 @@
 
 # Joc de Arkanoid
 
-Jocs fets amb HTML5 Canvas i JavaScript pur, sense dependències ni eines de build: un Arkanoid/Breakout i **Starship** (una nau que destrueix asteroides). Obre `index.html` en un navegador: és el menú de jocs, des d'on es tria el joc (o s'obre directament `games/<id>/index.html`). No cal cap servidor; funciona amb `file://`.
+Jocs fets amb HTML5 Canvas i JavaScript pur, sense dependències ni eines de build: un Arkanoid/Breakout i **Starship** (una nau que destrueix asteroides). Obre `index.html` en un navegador: és el menú de jocs, des d'on es tria el joc (o s'obre directament `games/<id>/index.html`). No cal cap servidor; funciona amb `file://`, però cal connexió a Internet: els jugadors i les puntuacions es desen a [Supabase](https://supabase.com) (vegeu «Configuració de Supabase»).
 
 ## Estructura
 
 - `index.html` — menú de jocs (↑↓ per triar, Enter o clic per jugar), amb l'enllaç «Puntuacions» al final.
 - `games/<id>/` — cada joc, autocontingut: `index.html`, el seu JavaScript i els seus assets. Ara hi ha `games/arkanoid/` i `games/starship/`.
 - `scores/index.html` — pàgina de consulta dels rànquings de tots els jocs.
+- `supabase/schema.sql` — esquema de la base de dades (taules, vista, funcions i permisos).
 - `shared/` — codi comú, carregat amb `<script>` clàssics:
   - `games.js` — llista de jocs del menú i configuració del rànquing de cadascun (`window.GAMES`).
-  - `ranking.js` — rànquing Top N persistent a `localStorage` (`window.Ranking`).
-  - `players.js` — llista de jugadors comuna a tots els jocs, persistent a `localStorage` (`window.Players`).
+  - `supabase-config.js` — URL i clau del projecte Supabase (no versionat; plantilla a `supabase-config.example.js`).
+  - `db.js` — client de Supabase comú (`window.Db`).
+  - `ranking.js` — rànquing Top N de cada joc, desat a Supabase (`window.Ranking`).
+  - `players.js` — llista de jugadors comuna a tots els jocs, desada a Supabase (`window.Players`).
   - `player-select.js` — pantalles de selecció de jugador i entrada del nom al canvas (`window.PlayerSelect`).
 
 ## Controls de l'Arkanoid
@@ -38,7 +41,7 @@ Jocs fets amb HTML5 Canvas i JavaScript pur, sense dependències ni eines de bui
   - **Estrella verda**: suma una vida extra.
   - **Estrella blava**: durant 30 s la pilota va ×1.5 més ràpida i s'enganxa a la pala; es dispara amb Espai o clic.
 - Pausa del joc amb P o Escape.
-- Nom de jugador i rànquing Top 10 persistent a `localStorage`, amb selecció de jugador a la pantalla inicial. Els jugadors són comuns a tots els jocs: un jugador creat a un joc apareix a la selecció dels altres.
+- Nom de jugador i rànquing Top 10 desat a Supabase, amb selecció de jugador a la pantalla inicial. Els jugadors són comuns a tots els jocs: un jugador creat a un joc apareix a la selecció dels altres.
 - Puntuació i vides, amb estats de victòria (per nivell i final) i derrota.
 
 ## Starship
@@ -63,7 +66,15 @@ El tret triple i l'escut es mantenen en perdre una vida i en passar de nivell, i
 
 Des del menú, l'enllaç **Puntuacions** obre `scores/index.html`, una pàgina de només consulta amb una pestanya per joc i la taula del seu Top 10 (#, nom, punts, nivell i data). **Fletxes esquerra/dreta** o clic per canviar de joc; **Escape** o l'enllaç «Tornar al menú» per tornar.
 
-Els rànquings es llegeixen del `localStorage` del navegador. Amb `file://`, alguns navegadors separen el `localStorage` per fitxer o carpeta: si la pàgina no mostra les puntuacions que es veuen dins dels jocs, serveix el projecte amb un servidor estàtic (p. ex. `python -m http.server`).
+Els rànquings es llegeixen de Supabase: el Top 10 mostra la millor puntuació de cada jugador, però es desen totes les partides.
+
+## Configuració de Supabase
+
+1. Crea un projecte a [supabase.com](https://supabase.com).
+2. Al **SQL Editor** del panell, enganxa i executa `supabase/schema.sql` (es pot tornar a executar sense problemes).
+3. Copia `shared/supabase-config.example.js` a `shared/supabase-config.js` i omple-hi la **Project URL** (Project Settings → Data API) i la clau **publishable** `sb_publishable_…` (Project Settings → API Keys). No facis servir mai la clau secreta: aquest fitxer el llegeix el navegador.
+
+Sense connexió (o si falta la configuració) els jocs mostren un missatge d'error i permeten reintentar amb Enter; si una puntuació no s'ha pogut desar, la pantalla final ho indica i es pot reintentar amb R. Al pla gratuït, Supabase pausa els projectes inactius: si de cop no connecta, reactiva'l des del panell.
 
 ## Desenvolupament
 

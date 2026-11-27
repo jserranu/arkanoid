@@ -1,100 +1,40 @@
-// Llista de jugadors persistent a localStorage, comuna a tots els jocs.
-// Ordenada per lastPlayed descendent; els noms es comparen sense distingir majúscules.
+// Llista de jugadors comuna a tots els jocs, desada a Supabase (taula players).
+// Ordenada per última partida; els noms es comparen sense distingir majúscules al servidor.
+// load i register són asíncrons; isEmpty i names treballen sobre la còpia en memòria.
 window.Players = ( () => {
-  function normalize( name ) {
-    return name.toLocaleLowerCase( 'ca' );
+  function requireClient() {
+    if ( !Db.client ) throw new Error( Db.configError );
+    return Db.client;
   }
 
-  function isValidPlayer( player ) {
-    return player !== null
-      && typeof player === 'object'
-      && typeof player.name === 'string'
-      && player.name.length > 0
-      && Number.isFinite( player.lastPlayed );
-  }
+  function create() {
+    let names = [];
 
-  // Elimina duplicats per majúscules (es queda el més recent) i ordena per lastPlayed descendent
-  function dedupeAndSort( list ) {
-    const byName = new Map();
-    list.forEach( ( player ) => {
-      const key = normalize( player.name );
-      const current = byName.get( key );
-      if ( !current || player.lastPlayed > current.lastPlayed ) byName.set( key, player );
-    } );
-    return [ ...byName.values() ].sort( ( a, b ) => b.lastPlayed - a.lastPlayed );
-  }
-
-  // Llegeix els noms de les entrades d'un rànquing (només la validació mínima necessària)
-  function readRankingPlayers( storageKey ) {
-    try {
-      const parsed = JSON.parse( localStorage.getItem( storageKey ) );
-      if ( !Array.isArray( parsed ) ) return [];
-      return parsed
-        .filter( ( entry ) => entry !== null && typeof entry === 'object'
-          && typeof entry.name === 'string' && entry.name.length > 0
-          && Number.isFinite( entry.date ) )
-        .map( ( entry ) => ( { name: entry.name, lastPlayed: entry.date } ) );
-    } catch ( error ) {
-      return [];
-    }
-  }
-
-  function create( { storageKey, importFrom = [] } ) {
-    let players = [];
-
-    function save() {
-      try {
-        localStorage.setItem( storageKey, JSON.stringify( players ) );
-      } catch ( error ) {
-        // localStorage no disponible: la llista continua només en memòria
-      }
+    // Rebutja la promesa si no hi ha connexió o configuració; en aquest cas la llista no canvia
+    async function load() {
+      const { data, error } = await requireClient()
+        .from( 'players' )
+        .select( 'name' )
+        .order( 'last_played', { ascending: false } );
+      if ( error ) throw error;
+      names = data.map( ( row ) => row.name );
     }
 
-    // Primer ús (clau inexistent): s'importen els noms dels rànquings i es desa,
-    // encara que sigui buit, perquè la importació només passi una vegada
-    function importFromRankings() {
-      players = dedupeAndSort( importFrom.flatMap( ( ranking ) => readRankingPlayers( ranking.storageKey ) ) );
-      save();
-    }
-
-    function load() {
-      players = [];
-      let raw;
-      try {
-        raw = localStorage.getItem( storageKey );
-      } catch ( error ) {
-        return;
-      }
-      if ( raw === null ) {
-        importFromRankings();
-        return;
-      }
-      try {
-        const parsed = JSON.parse( raw );
-        if ( Array.isArray( parsed ) ) players = dedupeAndSort( parsed.filter( isValidPlayer ) );
-      } catch ( error ) {
-        players = [];
-      }
-    }
-
-    // Retorna la grafia registrada del jugador i n'actualitza lastPlayed
-    function register( name ) {
-      const key = normalize( name );
-      const existing = players.find( ( player ) => normalize( player.name ) === key );
-      const player = existing || { name, lastPlayed: 0 };
-      player.lastPlayed = Date.now();
-      if ( !existing ) players.push( player );
-      players.sort( ( a, b ) => b.lastPlayed - a.lastPlayed );
-      save();
-      return player.name;
+    // Registra el jugador (o n'actualitza l'última partida) i retorna la grafia registrada,
+    // que passa a ser la primera de la llista
+    async function register( name ) {
+      const { data: registeredName, error } = await requireClient().rpc( 'register_player', { p_name: name } );
+      if ( error ) throw error;
+      names = [ registeredName, ...names.filter( ( item ) => item !== registeredName ) ];
+      return registeredName;
     }
 
     return {
       load,
       register,
-      isEmpty: () => players.length === 0,
+      isEmpty: () => names.length === 0,
       get names() {
-        return players.map( ( player ) => player.name );
+        return names.slice();
       }
     };
   }

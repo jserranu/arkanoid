@@ -27,6 +27,7 @@ window.PlayerSelect = ( () => {
     let selectedIndex = 0;
     let scrollOffset = 0;            // índex de la primera fila visible de la llista
     let nameInput = '';
+    let registerStatus = null;       // null | 'pending' | 'error' (registre del jugador al servidor)
 
     function optionCount() {
       return playerOptions.length + 1;
@@ -59,6 +60,7 @@ window.PlayerSelect = ( () => {
     }
 
     function start() {
+      registerStatus = null;
       if ( players.isEmpty() ) {
         enterName();
       } else {
@@ -66,9 +68,24 @@ window.PlayerSelect = ( () => {
       }
     }
 
+    // Registra el jugador al servidor i, quan respon, passa la grafia registrada al joc.
+    // Si falla, es queda a la mateixa pantalla perquè es pugui tornar a confirmar
+    function choosePlayer( name ) {
+      registerStatus = 'pending';
+      players.register( name )
+        .then( ( registeredName ) => {
+          registerStatus = null;
+          onPlayerChosen( registeredName );
+        } )
+        .catch( ( error ) => {
+          console.error( error );
+          registerStatus = 'error';
+        } );
+    }
+
     function confirmSelection() {
       if ( selectedIndex < playerOptions.length ) {
-        onPlayerChosen( players.register( playerOptions[ selectedIndex ] ) );
+        choosePlayer( playerOptions[ selectedIndex ] );
       } else {
         enterName();
       }
@@ -177,7 +194,7 @@ window.PlayerSelect = ( () => {
         nameInput = nameInput.slice( 0, -1 );
       } else if ( e.key === 'Enter' ) {
         e.preventDefault();
-        onPlayerChosen( players.register( nameInput.trim() || defaultName ) );
+        choosePlayer( nameInput.trim() || defaultName );
       } else if ( e.key === ' ' ) {
         e.preventDefault();
         if ( nameInput.length > 0 && nameInput.length < nameMaxLength ) {
@@ -190,24 +207,38 @@ window.PlayerSelect = ( () => {
       }
     }
 
+    function drawRegisterStatus() {
+      if ( registerStatus === null ) return;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = '18px sans-serif';
+      ctx.fillStyle = registerStatus === 'pending' ? '#fff' : '#ff6b6b';
+      const message = registerStatus === 'pending' ? 'Connectant…' : 'No s\'ha pogut connectar amb el servidor';
+      ctx.fillText( message, width / 2, height - 70 );
+    }
+
     return {
       start,
       draw() {
         if ( screen === 'list' ) drawList(); else drawName();
+        drawRegisterStatus();
       },
+      // Mentre s'espera el servidor s'ignoren el teclat i el ratolí
       handleKey( e ) {
+        if ( registerStatus === 'pending' ) return;
         if ( screen === 'list' ) handleListKey( e ); else handleNameKey( e );
       },
       // Retorna true si el moviment s'ha consumit (llista de jugadors); a l'entrada
       // del nom el joc el pot continuar fent servir
       handleMouseMove( x, y ) {
+        if ( registerStatus === 'pending' ) return true;
         if ( screen !== 'list' ) return false;
         const row = getListRowAt( x, y );
         if ( row !== -1 ) selectedIndex = row;
         return true;
       },
       handleClick( x, y ) {
-        if ( screen !== 'list' ) return;
+        if ( registerStatus === 'pending' || screen !== 'list' ) return;
         const row = getListRowAt( x, y );
         if ( row === -1 ) return;
         selectedIndex = row;
@@ -216,6 +247,7 @@ window.PlayerSelect = ( () => {
       // Desplaça la llista una fila per pas sense canviar la selecció.
       // Retorna true si l'event s'ha consumit (llista de jugadors)
       handleWheel( deltaY ) {
+        if ( registerStatus === 'pending' ) return true;
         if ( screen !== 'list' ) return false;
         const step = Math.sign( deltaY );
         scrollOffset = Math.min( maxScrollOffset(), Math.max( 0, scrollOffset + step ) );

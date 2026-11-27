@@ -78,6 +78,16 @@
       text-align: center;
       color: #aaa;
     }
+    .empty button {
+      display: block;
+      margin: 12px auto 0;
+      padding: 6px 16px;
+      background: none;
+      border: 1px solid #ffeb3b;
+      color: #ffeb3b;
+      font-size: 16px;
+      cursor: pointer;
+    }
   </style>
 </head>
 <body>
@@ -87,12 +97,17 @@
   <a href="../index.html">Tornar al menú</a>
   <p class="help">←→ per canviar de joc · Esc per tornar</p>
 
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.min.js"></script>
+  <script src="../shared/supabase-config.js"></script>
+  <script src="../shared/db.js"></script>
   <script src="../shared/games.js"></script>
   <script src="../shared/ranking.js"></script>
   <script>
     const tabsContainer = document.getElementById( 'tabs' );
     const content = document.getElementById( 'content' );
     let activeIndex = 0;
+    // Comptador de peticions: si es canvia de pestanya abans de la resposta, la resposta antiga es descarta
+    let renderRequest = 0;
 
     const tabs = GAMES.map( ( game ) => {
       const tab = document.createElement( 'button' );
@@ -120,22 +135,48 @@
       return row;
     }
 
-    function renderTab( index ) {
+    function showMessage( text ) {
+      const message = document.createElement( 'p' );
+      message.className = 'empty';
+      message.textContent = text;
+      content.replaceChildren( message );
+      return message;
+    }
+
+    // Error de connexió amb un botó per reintentar (enfocat, perquè Enter el premi)
+    function showLoadError( index, error ) {
+      const message = showMessage( Db.configError || 'No s\'ha pogut connectar amb el servidor' );
+      console.error( error );
+      const retry = document.createElement( 'button' );
+      retry.type = 'button';
+      retry.textContent = 'Reintentar';
+      retry.addEventListener( 'click', () => renderTab( index ) );
+      message.appendChild( retry );
+      retry.focus();
+    }
+
+    async function renderTab( index ) {
       activeIndex = index;
       tabs.forEach( ( tab, i ) => tab.classList.toggle( 'active', i === index ) );
+      const request = ++renderRequest;
 
       const config = GAMES[ index ].ranking;
       const ranking = Ranking.create( config );
-      ranking.load();
+      showMessage( 'Carregant…' );
+      try {
+        await ranking.load();
+      } catch ( error ) {
+        if ( request === renderRequest ) showLoadError( index, error );
+        return;
+      }
+      if ( request !== renderRequest ) return;
+
       const entries = ranking.entries;
       const hasExtra = Boolean( config.extraField );
 
       content.replaceChildren();
       if ( entries.length === 0 ) {
-        const message = document.createElement( 'p' );
-        message.className = 'empty';
-        message.textContent = 'Encara no hi ha puntuacions';
-        content.appendChild( message );
+        showMessage( 'Encara no hi ha puntuacions' );
         return;
       }
 

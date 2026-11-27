@@ -1,64 +1,48 @@
-// Rànquing Top N persistent a localStorage, comú a tots els jocs.
-// Cada joc en crea una instància amb la seva clau i, opcionalment, una columna extra.
+// Rànquing Top N d'un joc, desat a Supabase (vista ranking_best: millor puntuació de cada jugador).
+// Cada joc en crea una instància amb el seu gameId i, opcionalment, una columna extra.
+// load i add són asíncrons; entries, isEmpty i drawTable treballen sobre la còpia en memòria.
 window.Ranking = ( () => {
   const TABLE_ROW_HEIGHT = 30;
 
-  function create( { storageKey, maxEntries = 10, extraField = null, extraLabel = null } ) {
+  function requireClient() {
+    if ( !Db.client ) throw new Error( Db.configError );
+    return Db.client;
+  }
+
+  function create( { gameId, maxEntries = 10, extraField = null, extraLabel = null } ) {
     let entries = [];
 
-    function isValidEntry( entry ) {
-      return entry !== null
-        && typeof entry === 'object'
-        && typeof entry.name === 'string'
-        && Number.isFinite( entry.score )
-        && Number.isFinite( entry.date )
-        && ( extraField === null || Number.isFinite( entry[ extraField ] ) );
-    }
-
-    function load() {
-      entries = [];
-      try {
-        const raw = localStorage.getItem( storageKey );
-        if ( !raw ) return;
-        const parsed = JSON.parse( raw );
-        if ( Array.isArray( parsed ) ) {
-          entries = parsed.filter( isValidEntry ).slice( 0, maxEntries );
-        }
-      } catch ( error ) {
-        entries = [];
-      }
-    }
-
-    function save() {
-      try {
-        localStorage.setItem( storageKey, JSON.stringify( entries ) );
-      } catch ( error ) {
-        // localStorage no disponible: el rànquing continua només en memòria
-      }
-    }
-
-    // Només substitueix l'entrada d'un jugador si en millora la puntuació.
-    // Retorna l'entrada afegida, o null si no s'ha afegit res.
-    function add( { name, score, extra } ) {
-      const existingIndex = entries.findIndex( ( item ) => item.name === name );
-      if ( existingIndex !== -1 ) {
-        if ( score <= entries[ existingIndex ].score ) return null;
-        entries.splice( existingIndex, 1 );
-      }
-
-      const entry = { name, score };
-      if ( extraField !== null ) entry[ extraField ] = extra;
-      entry.date = Date.now();
-
-      entries.push( entry );
-      entries.sort( ( a, b ) => b.score - a.score || a.date - b.date );
-      entries = entries.slice( 0, maxEntries );
-      save();
+    function toEntry( row ) {
+      const entry = { id: row.id, name: row.name, score: row.score, date: Date.parse( row.created_at ) };
+      if ( extraField !== null ) entry[ extraField ] = row.extra;
       return entry;
     }
 
-    function playerNames() {
-      return [ ...new Set( entries.map( ( entry ) => entry.name ) ) ];
+    // Rebutja la promesa si no hi ha connexió o configuració; en aquest cas entries no canvia
+    async function load() {
+      const { data, error } = await requireClient()
+        .from( 'ranking_best' )
+        .select( 'id, name, score, extra, created_at' )
+        .eq( 'game_id', gameId )
+        .order( 'score', { ascending: false } )
+        .order( 'created_at', { ascending: true } )
+        .limit( maxEntries );
+      if ( error ) throw error;
+      entries = data.map( toEntry );
+    }
+
+    // Desa la partida i torna a carregar el Top.
+    // Retorna l'entrada nova si hi ha entrat, o null si no hi ha entrat.
+    async function add( { name, score, extra } ) {
+      const { data: scoreId, error } = await requireClient().rpc( 'add_score', {
+        p_game_id: gameId,
+        p_player_name: name,
+        p_score: score,
+        p_extra: extra === undefined ? null : extra
+      } );
+      if ( error ) throw error;
+      await load();
+      return entries.find( ( entry ) => entry.id === scoreId ) || null;
     }
 
     function drawTable( ctx, left, top, highlightEntry ) {
@@ -92,7 +76,6 @@ window.Ranking = ( () => {
     return {
       load,
       add,
-      playerNames,
       drawTable,
       isEmpty: () => entries.length === 0,
       get entries() {

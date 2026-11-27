@@ -50,9 +50,8 @@ const POWER_UP_TYPES = {
   extraLife: { color: '#66bb6a' },
   bomb: { color: '#ef5350' }
 };
-const RANKING_STORAGE_KEY = 'starship:ranking:v1';
-// Llista de jugadors comuna a tots els jocs (shared/players.js)
-const PLAYERS_STORAGE_KEY = 'players:v1';
+// Identificador del joc a la taula scores de Supabase (ha de coincidir amb shared/games.js)
+const RANKING_GAME_ID = 'starship';
 const RANKING_TABLE_TOP = 150;
 const GAME_MENU_URL = '../../index.html';
 const GAMES_BUTTON = { x: 664, y: 44, width: 120, height: 36, label: 'Jocs' };
@@ -74,8 +73,8 @@ const MOVE_KEYS = {
 let canvas;
 let ctx;
 
-// 'choosePlayer', 'playing', 'paused', 'levelComplete', 'won', 'lost'
-let gameState = 'choosePlayer';
+// 'loading', 'loadError', 'choosePlayer', 'playing', 'paused', 'levelComplete', 'won', 'lost'
+let gameState = 'loading';
 let score;
 let lives;
 let level;
@@ -93,15 +92,16 @@ const keysPressed = new Set();
 let gamesButtonHovered = false;
 let playerName = '';
 const ranking = Ranking.create( {
-  storageKey: RANKING_STORAGE_KEY,
+  gameId: RANKING_GAME_ID,
   extraField: 'level',
   extraLabel: 'Nivell'
 } );
 let lastRankingEntry = null;
-const players = Players.create( {
-  storageKey: PLAYERS_STORAGE_KEY,
-  importFrom: GAMES.map( ( game ) => game.ranking )
-} );
+// Llista de jugadors comuna a tots els jocs (shared/players.js)
+const players = Players.create();
+let saveStatus = null;           // null | 'saving' | 'saved' | 'error' (desat de la partida acabada)
+let currentRun = 0;              // s'incrementa a cada partida nova
+let loadErrorMessage = '';
 let playerSelect;
 
 // Selecció de jugador (llista o entrada del nom) delegada al component comú
@@ -118,11 +118,43 @@ function startWithPlayer( name ) {
 // la partida acabada (guanyada o perduda) es desa amb el nivell on s'ha acabat
 function endGame( state ) {
   gameState = state;
-  lastRankingEntry = ranking.add( { name: playerName, score, extra: level } );
+  saveScore();
+}
+
+// Desa la partida acabada a Supabase. currentRun evita que la resposta d'una partida
+// anterior modifiqui la taula o els missatges de la partida nova
+function saveScore() {
+  const run = currentRun;
+  saveStatus = 'saving';
+  ranking.add( { name: playerName, score, extra: level } )
+    .then( ( entry ) => {
+      if ( run !== currentRun ) return;
+      lastRankingEntry = entry;
+      saveStatus = 'saved';
+    } )
+    .catch( ( error ) => {
+      if ( run !== currentRun ) return;
+      console.error( error );
+      saveStatus = 'error';
+    } );
+}
+
+// Carrega el rànquing i els jugadors del servidor abans de la selecció de jugador
+function loadData() {
+  gameState = 'loading';
+  Promise.all( [ ranking.load(), players.load() ] )
+    .then( promptForPlayer )
+    .catch( ( error ) => {
+      console.error( error );
+      loadErrorMessage = Db.configError || 'No s\'ha pogut connectar amb el servidor';
+      gameState = 'loadError';
+    } );
 }
 
 function createInitialState() {
   lastRankingEntry = null;
+  saveStatus = null;
+  currentRun += 1;
   score = 0;
   lives = INITIAL_LIVES;
   level = 1;
@@ -608,14 +640,46 @@ function drawRankingScreen( message ) {
 
   ranking.drawTable( ctx, 200, RANKING_TABLE_TOP, lastRankingEntry );
 
-  ctx.fillStyle = '#fff';
   ctx.textAlign = 'center';
+  if ( saveStatus === 'saving' || saveStatus === 'error' ) {
+    ctx.font = '18px sans-serif';
+    ctx.fillStyle = saveStatus === 'saving' ? '#fff' : '#ff6b6b';
+    ctx.fillText(
+      saveStatus === 'saving' ? 'Desant puntuació…' : 'No s\'ha pogut desar la puntuació (R per reintentar)',
+      CANVAS_WIDTH / 2,
+      CANVAS_HEIGHT - 75
+    );
+  }
+
+  ctx.fillStyle = '#fff';
   ctx.font = '20px sans-serif';
   ctx.fillText( 'Prem Espai o Enter per tornar a jugar', CANVAS_WIDTH / 2, CANVAS_HEIGHT - 40 );
 }
 
+function drawLoadingScreen() {
+  ctx.fillStyle = 'rgba( 0, 0, 0, 0.85 )';
+  ctx.fillRect( 0, 0, CANVAS_WIDTH, CANVAS_HEIGHT );
+  ctx.fillStyle = '#fff';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = 'bold 56px sans-serif';
+  ctx.fillText( 'STARSHIP', CANVAS_WIDTH / 2, CANVAS_HEIGHT / 2 - 80 );
+  ctx.font = '22px sans-serif';
+  if ( gameState === 'loading' ) {
+    ctx.fillText( 'Connectant…', CANVAS_WIDTH / 2, CANVAS_HEIGHT / 2 );
+    return;
+  }
+  ctx.fillStyle = '#ff6b6b';
+  ctx.fillText( loadErrorMessage, CANVAS_WIDTH / 2, CANVAS_HEIGHT / 2 );
+  ctx.fillStyle = '#fff';
+  ctx.font = '18px sans-serif';
+  ctx.fillText( 'Prem Enter per reintentar', CANVAS_WIDTH / 2, CANVAS_HEIGHT / 2 + 40 );
+}
+
 function drawOverlay() {
-  if ( gameState === 'choosePlayer' ) {
+  if ( gameState === 'loading' || gameState === 'loadError' ) {
+    drawLoadingScreen();
+  } else if ( gameState === 'choosePlayer' ) {
     ctx.fillStyle = 'rgba( 0, 0, 0, 0.85 )';
     ctx.fillRect( 0, 0, CANVAS_WIDTH, CANVAS_HEIGHT );
     playerSelect.draw();
@@ -662,6 +726,12 @@ function setupInput() {
       return;
     }
 
+    if ( gameState === 'loading' ) return;
+    if ( gameState === 'loadError' ) {
+      if ( e.code === 'Enter' ) loadData();
+      return;
+    }
+
     if ( MOVE_KEYS[ e.code ] || e.code === 'Space' ) e.preventDefault();
     keysPressed.add( e.code );
 
@@ -676,6 +746,8 @@ function setupInput() {
     } else if ( ( gameState === 'won' || gameState === 'lost' ) && confirm ) {
       createInitialState();
       promptForPlayer();
+    } else if ( ( gameState === 'won' || gameState === 'lost' ) && e.code === 'KeyR' && saveStatus === 'error' ) {
+      saveScore();
     }
   } );
   window.addEventListener( 'keyup', ( e ) => {
@@ -709,8 +781,6 @@ function initGame() {
   canvas = document.getElementById( 'game' );
   ctx = canvas.getContext( '2d' );
 
-  ranking.load();
-  players.load();
   playerSelect = PlayerSelect.create( {
     ctx,
     width: CANVAS_WIDTH,
@@ -721,7 +791,7 @@ function initGame() {
     onPlayerChosen: startWithPlayer
   } );
   createInitialState();
-  promptForPlayer();
+  loadData();
   setupInput();
   requestAnimationFrame( gameLoop );
 }
