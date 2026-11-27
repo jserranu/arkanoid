@@ -1,7 +1,7 @@
--- Esquema de la base de dades dels jocs (jugadors i puntuacions).
+-- Esquema de la base de dades dels jocs (jugadors, comptes i puntuacions).
 -- Idempotent: es pot executar diverses vegades des del SQL Editor del panell de Supabase.
--- El rol anon només pot llegir les taules i executar les funcions register_player i add_score,
--- que són l'única via d'escriptura.
+-- anon i authenticated només poden llegir players, scores i ranking_best; l'escriptura passa
+-- per les funcions link_player, touch_player i add_score, que només pot executar authenticated.
 
 create table if not exists players (
   id          bigint generated always as identity primary key,
@@ -11,6 +11,10 @@ create table if not exists players (
 );
 -- noms únics sense distingir majúscules
 create unique index if not exists players_name_ci on players ( lower( name ) );
+
+-- compte de Supabase Auth del jugador; null = jugador antic encara sense reclamar.
+-- Si l'administrador esborra l'usuari, el jugador torna a quedar sense reclamar.
+alter table players add column if not exists user_id uuid unique references auth.users ( id ) on delete set null;
 
 create table if not exists scores (
   id         bigint generated always as identity primary key,
@@ -22,6 +26,13 @@ create table if not exists scores (
 );
 create index if not exists scores_game_score on scores ( game_id, score desc, created_at );
 
+-- email real de contacte del jugador (per recuperar la contrasenya); ningú no el llegeix des del client
+create table if not exists player_contacts (
+  player_id  bigint primary key references players ( id ),
+  email      text        not null check ( char_length( email ) between 3 and 254 ),
+  updated_at timestamptz not null default now()
+);
+
 -- millor puntuació de cada jugador per joc (en empat, la més antiga)
 create or replace view ranking_best with ( security_invoker = true ) as
 select distinct on ( s.game_id, s.player_id )
@@ -30,21 +41,74 @@ select distinct on ( s.game_id, s.player_id )
   join players p on p.id = s.player_id
  order by s.game_id, s.player_id, s.score desc, s.created_at asc;
 
--- Registra un jugador (o n'actualitza last_played si ja existeix sense distingir majúscules)
--- i retorna la grafia registrada. Atòmica: dos registres simultanis del mateix nom no dupliquen.
-create or replace function register_player( p_name text )
+-- Funcions antigues, d'abans dels comptes (escriptura per nom sense autenticar)
+drop function if exists register_player( text );
+drop function if exists add_score( text, text, integer, integer );
+
+-- Vincula un nom a l'usuari autenticat: crea el jugador si no existeix, el reclama si no
+-- té compte, i desa l'email de contacte. Si el nom ja és de l'usuari, només actualitza l'email
+-- (permet tornar a provar una creació que es va quedar a mitges). Retorna la grafia registrada.
+create or replace function link_player( p_name text, p_email text )
 returns text
-language sql
+language plpgsql
 security definer
 set search_path = public
 as $$
-  insert into players ( name ) values ( p_name )
-  on conflict ( ( lower( name ) ) ) do update set last_played = now()
-  returning name;
+declare
+  v_uid    uuid := auth.uid();
+  v_player players%rowtype;
+  v_found  boolean;
+begin
+  if v_uid is null then
+    raise exception 'not_authenticated';
+  end if;
+
+  select * into v_player from players where lower( name ) = lower( p_name ) for update;
+  v_found := found;
+
+  if v_found and v_player.user_id is not null and v_player.user_id <> v_uid then
+    raise exception 'name_taken';
+  end if;
+
+  if not v_found or v_player.user_id is null then
+    if exists ( select 1 from players where user_id = v_uid ) then
+      raise exception 'already_linked';
+    end if;
+    if not v_found then
+      insert into players ( name, user_id ) values ( p_name, v_uid ) returning * into v_player;
+    else
+      update players set user_id = v_uid where id = v_player.id returning * into v_player;
+    end if;
+  end if;
+
+  update players set last_played = now() where id = v_player.id;
+  insert into player_contacts ( player_id, email ) values ( v_player.id, lower( btrim( p_email ) ) )
+  on conflict ( player_id ) do update set email = excluded.email, updated_at = now();
+
+  return v_player.name;
+end;
 $$;
 
--- Desa la puntuació d'una partida d'un jugador ja registrat i retorna l'id de la fila nova
-create or replace function add_score( p_game_id text, p_player_name text, p_score integer, p_extra integer )
+-- Marca l'inici d'una partida del jugador autenticat i en retorna la grafia registrada
+create or replace function touch_player()
+returns text
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_name text;
+begin
+  update players set last_played = now() where user_id = auth.uid() returning name into v_name;
+  if v_name is null then
+    raise exception 'no_player';
+  end if;
+  return v_name;
+end;
+$$;
+
+-- Desa la puntuació d'una partida del jugador autenticat i retorna l'id de la fila nova
+create or replace function add_score( p_game_id text, p_score integer, p_extra integer )
 returns bigint
 language plpgsql
 security definer
@@ -54,9 +118,9 @@ declare
   v_player_id bigint;
   v_score_id  bigint;
 begin
-  select id into v_player_id from players where lower( name ) = lower( p_player_name );
+  select id into v_player_id from players where user_id = auth.uid();
   if v_player_id is null then
-    raise exception 'Jugador inexistent: %', p_player_name;
+    raise exception 'no_player';
   end if;
 
   insert into scores ( game_id, player_id, score, extra )
@@ -66,20 +130,27 @@ begin
 end;
 $$;
 
--- Permisos: lectura per a anon i escriptura només a través de les funcions
-alter table players enable row level security;
-alter table scores  enable row level security;
+-- Permisos: lectura per a anon i authenticated, escriptura només a través de les funcions
+alter table players         enable row level security;
+alter table scores          enable row level security;
+alter table player_contacts enable row level security;   -- sense cap política: ningú no la llegeix
 
 drop policy if exists players_select_anon on players;
-create policy players_select_anon on players for select to anon using ( true );
+drop policy if exists players_select on players;
+create policy players_select on players for select to anon, authenticated using ( true );
 
 drop policy if exists scores_select_anon on scores;
-create policy scores_select_anon on scores for select to anon using ( true );
+drop policy if exists scores_select on scores;
+create policy scores_select on scores for select to anon, authenticated using ( true );
 
-revoke insert, update, delete, truncate on players, scores from anon;
-grant select on players, scores, ranking_best to anon;
+-- Supabase concedeix per defecte tots els permisos a anon i authenticated: es revoquen explícitament
+revoke insert, update, delete, truncate on players, scores from anon, authenticated;
+revoke all on player_contacts from anon, authenticated;
+grant select on players, scores, ranking_best to anon, authenticated;
 
-revoke execute on function register_player( text ) from public;
-revoke execute on function add_score( text, text, integer, integer ) from public;
-grant execute on function register_player( text ) to anon;
-grant execute on function add_score( text, text, integer, integer ) to anon;
+revoke execute on function link_player( text, text ) from public, anon;
+revoke execute on function touch_player() from public, anon;
+revoke execute on function add_score( text, integer, integer ) from public, anon;
+grant execute on function link_player( text, text ) to authenticated;
+grant execute on function touch_player() to authenticated;
+grant execute on function add_score( text, integer, integer ) to authenticated;

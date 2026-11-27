@@ -31,12 +31,11 @@ window.Ranking = ( () => {
       entries = data.map( toEntry );
     }
 
-    // Desa la partida i torna a carregar el Top.
-    // Retorna l'entrada nova si hi ha entrat, o null si no hi ha entrat.
-    async function add( { name, score, extra } ) {
+    // Desa la partida del jugador amb sessió iniciada (el servidor el treu de la sessió)
+    // i torna a carregar el Top. Retorna l'entrada nova si hi ha entrat, o null si no hi ha entrat.
+    async function add( { score, extra } ) {
       const { data: scoreId, error } = await requireClient().rpc( 'add_score', {
         p_game_id: gameId,
-        p_player_name: name,
         p_score: score,
         p_extra: extra === undefined ? null : extra
       } );

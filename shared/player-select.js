@@ -1,14 +1,34 @@
-// Pantalles de selecció de jugador ('list': rànquing + jugadors existents) i
-// d'entrada del nom ('name'), comunes a tots els jocs. Es dibuixen al canvas del joc.
+// Pantalles de selecció de jugador ('list': rànquing + jugadors existents), d'entrada
+// del nom ('name'), d'inici de sessió ('password') i de creació del compte ('email',
+// 'newPassword', 'repeatPassword'), comunes a tots els jocs. Es dibuixen al canvas del joc.
+// Els comptes els gestiona shared/auth.js; el convidat juga sense contrasenya i el joc
+// no en desa la puntuació.
 window.PlayerSelect = ( () => {
   const LIST_ROW_HEIGHT = 30;
   const LIST_WIDTH = 300;
   const LIST_RIGHT_MARGIN = 330;   // a 800 px d'ample, la llista comença a x=470
   const LIST_HEADER_Y = 150;
   const TABLE_LEFT = 30;
+  const GUEST_LABEL = 'Convidat';
   const NEW_PLAYER_LABEL = 'Nou jugador';
-  const LIST_VISIBLE_ROWS = 11;    // files visibles (jugadors + «Nou jugador»); la resta es desplaça
+  const LIST_VISIBLE_ROWS = 11;    // files visibles (jugadors + «Convidat» + «Nou jugador»); la resta es desplaça
   const SCROLL_INDICATOR_COLOR = '#aaa';
+  const PASSWORD_MIN_LENGTH = 6;   // mínim per defecte de Supabase Auth
+  const PASSWORD_MAX_LENGTH = 72;  // límit de bcrypt a Supabase Auth
+  const EMAIL_MAX_LENGTH = 254;
+  const EMAIL_VISIBLE_CHARS = 30;  // l'email llarg es mostra pel final perquè hi càpiga
+  const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+  const ERROR_COLOR = '#ff6b6b';
+  const ERROR_MESSAGES = {
+    wrongPassword: 'Contrasenya incorrecta',
+    nameTaken: 'Aquest nom ja té propietari',
+    network: 'No s\'ha pogut connectar amb el servidor',
+    emailConfirmationRequired: 'Cal desactivar «Confirm email» al panell de Supabase',
+    server: 'Error del servidor',
+    invalidEmail: 'L\'email no és vàlid',
+    shortPassword: `La contrasenya ha de tenir almenys ${ PASSWORD_MIN_LENGTH } caràcters`,
+    passwordMismatch: 'Les contrasenyes no coincideixen'
+  };
 
   function create( {
     ctx,
@@ -19,7 +39,8 @@ window.PlayerSelect = ( () => {
     players,
     nameMaxLength = 10,
     defaultName = 'ANÒNIM',
-    onPlayerChosen
+    onPlayerChosen,
+    onExit                           // Escape a la primera pantalla: el joc torna al seu menú
   } ) {
     const listLeft = width - LIST_RIGHT_MARGIN;
     let screen = 'list';
@@ -27,10 +48,27 @@ window.PlayerSelect = ( () => {
     let selectedIndex = 0;
     let scrollOffset = 0;            // índex de la primera fila visible de la llista
     let nameInput = '';
-    let registerStatus = null;       // null | 'pending' | 'error' (registre del jugador al servidor)
+    let passwordInput = '';
+    let passwordPlayer = '';         // jugador que inicia sessió a la pantalla 'password'
+    let accountName = '';            // jugador del compte que es crea
+    let accountClaim = false;        // true: jugador existent sense compte que es reclama
+    let accountOrigin = 'list';      // pantalla on torna Escape des de la creació del compte
+    let emailInput = '';
+    let newPasswordInput = '';
+    let repeatPasswordInput = '';
+    let pending = false;             // s'està esperant el servidor
+    let errorMessage = null;
+
+    function guestIndex() {
+      return playerOptions.length;
+    }
+
+    function newPlayerIndex() {
+      return playerOptions.length + 1;
+    }
 
     function optionCount() {
-      return playerOptions.length + 1;
+      return playerOptions.length + 2;
     }
 
     function maxScrollOffset() {
@@ -51,16 +89,43 @@ window.PlayerSelect = ( () => {
       selectedIndex = 0;
       scrollOffset = 0;
       nameInput = '';
+      errorMessage = null;
       screen = 'list';
     }
 
     function enterName() {
       nameInput = '';
+      errorMessage = null;
       screen = 'name';
     }
 
+    function enterPassword( name ) {
+      passwordPlayer = name;
+      passwordInput = '';
+      errorMessage = null;
+      screen = 'password';
+    }
+
+    // Comença la creació del compte d'un jugador nou o d'un d'existent sense compte
+    function enterAccount( name, claim ) {
+      accountName = name;
+      accountClaim = claim;
+      accountOrigin = screen;
+      emailInput = '';
+      newPasswordInput = '';
+      repeatPasswordInput = '';
+      errorMessage = null;
+      screen = 'email';
+    }
+
+    function returnToAccountOrigin() {
+      if ( accountOrigin === 'name' ) enterName(); else enterList();
+    }
+
+    // Tanca la sessió de la partida anterior: cada partida torna a demanar la contrasenya
     function start() {
-      registerStatus = null;
+      pending = false;
+      Auth.signOut();
       if ( players.isEmpty() ) {
         enterName();
       } else {
@@ -68,27 +133,112 @@ window.PlayerSelect = ( () => {
       }
     }
 
-    // Registra el jugador al servidor i, quan respon, passa la grafia registrada al joc.
-    // Si falla, es queda a la mateixa pantalla perquè es pugui tornar a confirmar
-    function choosePlayer( name ) {
-      registerStatus = 'pending';
-      players.register( name )
-        .then( ( registeredName ) => {
-          registerStatus = null;
-          onPlayerChosen( registeredName );
-        } )
-        .catch( ( error ) => {
-          console.error( error );
-          registerStatus = 'error';
-        } );
+    function playAsGuest() {
+      onPlayerChosen( defaultName, { guest: true } );
+    }
+
+    function playAs( registeredName ) {
+      players.touch( registeredName );
+      onPlayerChosen( registeredName, { guest: false } );
+    }
+
+    function chooseExisting( name ) {
+      if ( players.hasAccount( name ) ) {
+        enterPassword( name );
+      } else {
+        enterAccount( name, true );
+      }
     }
 
     function confirmSelection() {
       if ( selectedIndex < playerOptions.length ) {
-        choosePlayer( playerOptions[ selectedIndex ] );
+        chooseExisting( playerOptions[ selectedIndex ] );
+      } else if ( selectedIndex === guestIndex() ) {
+        playAsGuest();
       } else {
         enterName();
       }
+    }
+
+    // Nom buit: convidat. Nom existent amb compte: ja té propietari. Nom existent
+    // sense compte: es reclama amb la grafia registrada. Nom nou: es crea.
+    function confirmName() {
+      const name = nameInput.trim();
+      if ( name === '' ) {
+        playAsGuest();
+        return;
+      }
+      const registeredName = players.registeredName( name );
+      if ( registeredName !== null && players.hasAccount( registeredName ) ) {
+        nameInput = '';
+        errorMessage = ERROR_MESSAGES.nameTaken;
+        return;
+      }
+      enterAccount( registeredName || name, registeredName !== null );
+    }
+
+    // Resposta d'error del servidor: es mostra i es pot tornar a provar des de la mateixa pantalla
+    function showServerError( error ) {
+      console.error( error );
+      pending = false;
+      errorMessage = ERROR_MESSAGES[ error.code ] || ERROR_MESSAGES.server;
+    }
+
+    function confirmPassword() {
+      if ( passwordInput === '' ) return;
+      pending = true;
+      errorMessage = null;
+      Auth.signIn( passwordPlayer, passwordInput )
+        .then( ( registeredName ) => {
+          pending = false;
+          playAs( registeredName );
+        } )
+        .catch( ( error ) => {
+          passwordInput = '';
+          showServerError( error );
+        } );
+    }
+
+    function confirmEmail() {
+      if ( !EMAIL_PATTERN.test( emailInput.trim() ) ) {
+        errorMessage = ERROR_MESSAGES.invalidEmail;
+        return;
+      }
+      errorMessage = null;
+      screen = 'newPassword';
+    }
+
+    function confirmNewPassword() {
+      if ( newPasswordInput.length < PASSWORD_MIN_LENGTH ) {
+        errorMessage = ERROR_MESSAGES.shortPassword;
+        return;
+      }
+      repeatPasswordInput = '';
+      errorMessage = null;
+      screen = 'repeatPassword';
+    }
+
+    // Si les dues contrasenyes no coincideixen es tornen a demanar totes dues.
+    // Si el nom ja té propietari es torna a la pantalla d'origen.
+    function confirmRepeatPassword() {
+      if ( repeatPasswordInput !== newPasswordInput ) {
+        newPasswordInput = '';
+        repeatPasswordInput = '';
+        screen = 'newPassword';
+        errorMessage = ERROR_MESSAGES.passwordMismatch;
+        return;
+      }
+      pending = true;
+      errorMessage = null;
+      Auth.createAccount( accountName, emailInput.trim(), newPasswordInput )
+        .then( ( registeredName ) => {
+          pending = false;
+          playAs( registeredName );
+        } )
+        .catch( ( error ) => {
+          if ( error.code === 'nameTaken' ) returnToAccountOrigin();
+          showServerError( error );
+        } );
     }
 
     function getListRowAt( x, y ) {
@@ -97,6 +247,12 @@ window.PlayerSelect = ( () => {
       const row = Math.floor( ( y - firstRowTop ) / LIST_ROW_HEIGHT );
       const visibleRows = Math.min( LIST_VISIBLE_ROWS, optionCount() - scrollOffset );
       return row >= 0 && row < visibleRows ? scrollOffset + row : -1;
+    }
+
+    function optionLabel( index ) {
+      if ( index === guestIndex() ) return GUEST_LABEL;
+      if ( index === newPlayerIndex() ) return NEW_PLAYER_LABEL;
+      return playerOptions[ index ];
     }
 
     function drawList() {
@@ -119,16 +275,16 @@ window.PlayerSelect = ( () => {
       ctx.font = '18px monospace';
       const lastVisible = Math.min( optionCount(), scrollOffset + LIST_VISIBLE_ROWS ) - 1;
       for ( let i = scrollOffset; i <= lastVisible; i++ ) {
-        const isNewPlayer = i === playerOptions.length;
+        const isFixedOption = i >= playerOptions.length;
         const y = LIST_HEADER_Y + ( i - scrollOffset + 1 ) * LIST_ROW_HEIGHT;
         const selected = i === selectedIndex;
         if ( selected ) {
           ctx.fillStyle = 'rgba(255, 235, 59, 0.2)';
           ctx.fillRect( listLeft - 8, y - LIST_ROW_HEIGHT / 2, LIST_WIDTH, LIST_ROW_HEIGHT );
         }
-        ctx.fillStyle = selected ? '#ffeb3b' : ( isNewPlayer ? '#aaa' : '#fff' );
+        ctx.fillStyle = selected ? '#ffeb3b' : ( isFixedOption ? '#aaa' : '#fff' );
         ctx.textAlign = 'left';
-        ctx.fillText( ( selected ? '> ' : '  ' ) + ( isNewPlayer ? NEW_PLAYER_LABEL : playerOptions[ i ] ), listLeft, y );
+        ctx.fillText( ( selected ? '> ' : '  ' ) + optionLabel( i ), listLeft, y );
       }
 
       // Indicadors de files amagades: ▲ a la capçalera, ▼ sota l'última fila visible
@@ -145,29 +301,75 @@ window.PlayerSelect = ( () => {
       ctx.fillStyle = '#fff';
       ctx.textAlign = 'center';
       ctx.font = '16px sans-serif';
-      ctx.fillText( '↑↓ per triar · Enter o clic per jugar', width / 2, height - 40 );
+      ctx.fillText( '↑↓ per triar · Enter o clic per jugar · Esc per tornar als jocs', width / 2, height - 40 );
     }
 
-    function drawName() {
+    // Pantalla amb un camp de text: títol del joc, introducció opcional, etiqueta,
+    // valor amb cursor i ajudes
+    function drawInputScreen( label, value, hints, intro = null ) {
       ctx.fillStyle = '#fff';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
 
       ctx.font = 'bold 56px sans-serif';
-      ctx.fillText( title, width / 2, height / 2 - 100 );
+      ctx.fillText( title, width / 2, height / 2 - 120 );
+
+      if ( intro !== null ) {
+        ctx.font = '20px sans-serif';
+        ctx.fillStyle = '#aaa';
+        ctx.fillText( intro, width / 2, height / 2 - 70 );
+        ctx.fillStyle = '#fff';
+      }
 
       ctx.font = '24px sans-serif';
-      ctx.fillText( 'Escriu el teu nom', width / 2, height / 2 - 30 );
+      ctx.fillText( label, width / 2, height / 2 - 30 );
 
       const cursorVisible = Math.floor( performance.now() / 500 ) % 2 === 0;
       ctx.font = 'bold 36px monospace';
-      ctx.fillText( nameInput + ( cursorVisible ? '_' : ' ' ), width / 2, height / 2 + 20 );
+      ctx.fillText( value + ( cursorVisible ? '_' : ' ' ), width / 2, height / 2 + 20 );
 
       ctx.font = '16px sans-serif';
-      ctx.fillText( 'Prem Enter per començar', width / 2, height / 2 + 80 );
-      if ( !players.isEmpty() ) {
-        ctx.fillText( 'Esc per tornar', width / 2, height / 2 + 108 );
-      }
+      hints.forEach( ( hint, index ) => ctx.fillText( hint, width / 2, height / 2 + 80 + index * 28 ) );
+    }
+
+    function masked( value ) {
+      return '•'.repeat( value.length );
+    }
+
+    function visibleEmail() {
+      return emailInput.length > EMAIL_VISIBLE_CHARS
+        ? '…' + emailInput.slice( -( EMAIL_VISIBLE_CHARS - 1 ) )
+        : emailInput;
+    }
+
+    function drawName() {
+      drawInputScreen( 'Escriu el teu nom', nameInput, [
+        'Prem Enter per començar (sense nom, com a convidat)',
+        players.isEmpty() ? 'Esc per tornar als jocs' : 'Esc per tornar'
+      ] );
+    }
+
+    function drawPassword() {
+      drawInputScreen( `Contrasenya de ${ passwordPlayer }`, masked( passwordInput ), [
+        'Prem Enter per començar',
+        'Esc per tornar'
+      ] );
+    }
+
+    function drawAccountScreen( label, value ) {
+      const intro = accountClaim
+        ? `${ accountName } encara no té contrasenya: crea-la`
+        : `Nou jugador: ${ accountName }`;
+      drawInputScreen( label, value, [ 'Prem Enter per continuar', 'Esc per tornar' ], intro );
+    }
+
+    function drawStatus() {
+      if ( !pending && errorMessage === null ) return;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = '18px sans-serif';
+      ctx.fillStyle = pending ? '#fff' : ERROR_COLOR;
+      ctx.fillText( pending ? 'Connectant…' : errorMessage, width / 2, height - 70 );
     }
 
     function handleListKey( e ) {
@@ -183,18 +385,21 @@ window.PlayerSelect = ( () => {
       } else if ( e.key === 'Enter' ) {
         e.preventDefault();
         confirmSelection();
+      } else if ( e.key === 'Escape' ) {
+        onExit();
       }
     }
 
     function handleNameKey( e ) {
       if ( e.key === 'Escape' ) {
-        if ( !players.isEmpty() ) enterList();
+        // sense jugadors no hi ha llista: l'entrada del nom és la primera pantalla
+        if ( players.isEmpty() ) onExit(); else enterList();
       } else if ( e.key === 'Backspace' ) {
         e.preventDefault();
         nameInput = nameInput.slice( 0, -1 );
       } else if ( e.key === 'Enter' ) {
         e.preventDefault();
-        choosePlayer( nameInput.trim() || defaultName );
+        confirmName();
       } else if ( e.key === ' ' ) {
         e.preventDefault();
         if ( nameInput.length > 0 && nameInput.length < nameMaxLength ) {
@@ -207,38 +412,87 @@ window.PlayerSelect = ( () => {
       }
     }
 
-    function drawRegisterStatus() {
-      if ( registerStatus === null ) return;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.font = '18px sans-serif';
-      ctx.fillStyle = registerStatus === 'pending' ? '#fff' : '#ff6b6b';
-      const message = registerStatus === 'pending' ? 'Connectant…' : 'No s\'ha pogut connectar amb el servidor';
-      ctx.fillText( message, width / 2, height - 70 );
+    const acceptsAny = () => true;
+    const acceptsEmailChar = ( key ) => key !== ' ';
+
+    // Camps de text de les pantalles de contrasenya i de creació del compte.
+    // Accepten un sol caràcter imprimible per tecla (e.key d'un sol caràcter).
+    const TEXT_FIELDS = {
+      password: {
+        get: () => passwordInput, set: ( value ) => { passwordInput = value; },
+        maxLength: PASSWORD_MAX_LENGTH, accepts: acceptsAny, onEnter: confirmPassword, onEscape: enterList
+      },
+      email: {
+        get: () => emailInput, set: ( value ) => { emailInput = value; },
+        maxLength: EMAIL_MAX_LENGTH, accepts: acceptsEmailChar, onEnter: confirmEmail, onEscape: returnToAccountOrigin
+      },
+      newPassword: {
+        get: () => newPasswordInput, set: ( value ) => { newPasswordInput = value; },
+        maxLength: PASSWORD_MAX_LENGTH, accepts: acceptsAny, onEnter: confirmNewPassword, onEscape: returnToAccountOrigin
+      },
+      repeatPassword: {
+        get: () => repeatPasswordInput, set: ( value ) => { repeatPasswordInput = value; },
+        maxLength: PASSWORD_MAX_LENGTH, accepts: acceptsAny, onEnter: confirmRepeatPassword, onEscape: returnToAccountOrigin
+      }
+    };
+
+    function handleTextFieldKey( e ) {
+      const field = TEXT_FIELDS[ screen ];
+      if ( e.key === 'Escape' ) {
+        field.onEscape();
+      } else if ( e.key === 'Enter' ) {
+        e.preventDefault();
+        field.onEnter();
+      } else if ( e.key === 'Backspace' ) {
+        e.preventDefault();
+        field.set( field.get().slice( 0, -1 ) );
+      } else if ( !e.ctrlKey && !e.metaKey && !e.altKey && [ ...e.key ].length === 1 && field.accepts( e.key ) ) {
+        e.preventDefault();
+        if ( field.get().length < field.maxLength ) field.set( field.get() + e.key );
+      }
     }
+
+    const KEY_HANDLERS = {
+      list: handleListKey,
+      name: handleNameKey,
+      password: handleTextFieldKey,
+      email: handleTextFieldKey,
+      newPassword: handleTextFieldKey,
+      repeatPassword: handleTextFieldKey
+    };
+    const DRAWERS = {
+      list: drawList,
+      name: drawName,
+      password: drawPassword,
+      email: () => drawAccountScreen( 'El teu email (per recuperar la contrasenya)', visibleEmail() ),
+      newPassword: () => drawAccountScreen( `Tria una contrasenya (mínim ${ PASSWORD_MIN_LENGTH } caràcters)`, masked( newPasswordInput ) ),
+      repeatPassword: () => drawAccountScreen( 'Repeteix la contrasenya', masked( repeatPasswordInput ) )
+    };
 
     return {
       start,
+      // true mentre s'espera el servidor: el joc no ha d'atendre el botó «Jocs»
+      isPending: () => pending,
       draw() {
-        if ( screen === 'list' ) drawList(); else drawName();
-        drawRegisterStatus();
+        DRAWERS[ screen ]();
+        drawStatus();
       },
       // Mentre s'espera el servidor s'ignoren el teclat i el ratolí
       handleKey( e ) {
-        if ( registerStatus === 'pending' ) return;
-        if ( screen === 'list' ) handleListKey( e ); else handleNameKey( e );
+        if ( pending ) return;
+        KEY_HANDLERS[ screen ]( e );
       },
-      // Retorna true si el moviment s'ha consumit (llista de jugadors); a l'entrada
-      // del nom el joc el pot continuar fent servir
+      // Retorna true si el moviment s'ha consumit (llista de jugadors); a les pantalles
+      // de text el joc el pot continuar fent servir
       handleMouseMove( x, y ) {
-        if ( registerStatus === 'pending' ) return true;
+        if ( pending ) return true;
         if ( screen !== 'list' ) return false;
         const row = getListRowAt( x, y );
         if ( row !== -1 ) selectedIndex = row;
         return true;
       },
       handleClick( x, y ) {
-        if ( registerStatus === 'pending' || screen !== 'list' ) return;
+        if ( pending || screen !== 'list' ) return;
         const row = getListRowAt( x, y );
         if ( row === -1 ) return;
         selectedIndex = row;
@@ -247,7 +501,7 @@ window.PlayerSelect = ( () => {
       // Desplaça la llista una fila per pas sense canviar la selecció.
       // Retorna true si l'event s'ha consumit (llista de jugadors)
       handleWheel( deltaY ) {
-        if ( registerStatus === 'pending' ) return true;
+        if ( pending ) return true;
         if ( screen !== 'list' ) return false;
         const step = Math.sign( deltaY );
         scrollOffset = Math.min( maxScrollOffset(), Math.max( 0, scrollOffset + step ) );

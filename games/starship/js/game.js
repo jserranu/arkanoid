@@ -99,7 +99,14 @@ const ranking = Ranking.create( {
 let lastRankingEntry = null;
 // Llista de jugadors comuna a tots els jocs (shared/players.js)
 const players = Players.create();
-let saveStatus = null;           // null | 'saving' | 'saved' | 'error' (desat de la partida acabada)
+let saveStatus = null;           // null | 'saving' | 'saved' | 'error' | 'guest' (desat de la partida acabada)
+let playerIsGuest = false;       // el convidat juga sense compte i no desa la puntuació
+const SAVE_STATUS_MESSAGES = {
+  saving: 'Desant puntuació…',
+  error: 'No s\'ha pogut desar la puntuació (R per reintentar)',
+  guest: 'Partida de convidat: la puntuació no es desa'
+};
+const SAVE_STATUS_COLORS = { saving: '#fff', error: '#ff6b6b', guest: '#aaa' };
 let currentRun = 0;              // s'incrementa a cada partida nova
 let loadErrorMessage = '';
 let playerSelect;
@@ -110,8 +117,9 @@ function promptForPlayer() {
   playerSelect.start();
 }
 
-function startWithPlayer( name ) {
+function startWithPlayer( name, { guest } ) {
   playerName = name;
+  playerIsGuest = guest;
   gameState = 'playing';
 }
 
@@ -124,9 +132,13 @@ function endGame( state ) {
 // Desa la partida acabada a Supabase. currentRun evita que la resposta d'una partida
 // anterior modifiqui la taula o els missatges de la partida nova
 function saveScore() {
+  if ( playerIsGuest ) {
+    saveStatus = 'guest';
+    return;
+  }
   const run = currentRun;
   saveStatus = 'saving';
-  ranking.add( { name: playerName, score, extra: level } )
+  ranking.add( { score, extra: level } )
     .then( ( entry ) => {
       if ( run !== currentRun ) return;
       lastRankingEntry = entry;
@@ -409,7 +421,8 @@ function startNextLevel() {
 }
 
 function isGamesButtonVisible() {
-  return gameState === 'paused' || gameState === 'won' || gameState === 'lost';
+  return gameState === 'paused' || gameState === 'won' || gameState === 'lost'
+    || ( gameState === 'choosePlayer' && !playerSelect.isPending() );
 }
 
 // Abandona la partida en curs (no es desa al rànquing) i torna al menú de jocs
@@ -641,14 +654,10 @@ function drawRankingScreen( message ) {
   ranking.drawTable( ctx, 200, RANKING_TABLE_TOP, lastRankingEntry );
 
   ctx.textAlign = 'center';
-  if ( saveStatus === 'saving' || saveStatus === 'error' ) {
+  if ( saveStatus !== null && saveStatus !== 'saved' ) {
     ctx.font = '18px sans-serif';
-    ctx.fillStyle = saveStatus === 'saving' ? '#fff' : '#ff6b6b';
-    ctx.fillText(
-      saveStatus === 'saving' ? 'Desant puntuació…' : 'No s\'ha pogut desar la puntuació (R per reintentar)',
-      CANVAS_WIDTH / 2,
-      CANVAS_HEIGHT - 75
-    );
+    ctx.fillStyle = SAVE_STATUS_COLORS[ saveStatus ];
+    ctx.fillText( SAVE_STATUS_MESSAGES[ saveStatus ], CANVAS_WIDTH / 2, CANVAS_HEIGHT - 75 );
   }
 
   ctx.fillStyle = '#fff';
@@ -757,18 +766,15 @@ function setupInput() {
   window.addEventListener( 'blur', () => keysPressed.clear() );
 
   canvas.addEventListener( 'mousemove', ( e ) => {
-    if ( gameState === 'choosePlayer' ) {
-      playerSelect.handleMouseMove( ...getCanvasCoordinates( e ) );
-      return;
-    }
     gamesButtonHovered = isGamesButtonVisible() && isOverGamesButton( ...getCanvasCoordinates( e ) );
+    if ( gameState === 'choosePlayer' ) playerSelect.handleMouseMove( ...getCanvasCoordinates( e ) );
   } );
   canvas.addEventListener( 'click', ( e ) => {
-    if ( gameState === 'choosePlayer' ) {
-      playerSelect.handleClick( ...getCanvasCoordinates( e ) );
+    if ( isGamesButtonVisible() && isOverGamesButton( ...getCanvasCoordinates( e ) ) ) {
+      returnToGameSelector();
       return;
     }
-    if ( isGamesButtonVisible() && isOverGamesButton( ...getCanvasCoordinates( e ) ) ) returnToGameSelector();
+    if ( gameState === 'choosePlayer' ) playerSelect.handleClick( ...getCanvasCoordinates( e ) );
   } );
 
   // Roda del ratolí: desplaça la llista de jugadors sense desplaçar la pàgina
@@ -788,7 +794,8 @@ function initGame() {
     title: 'STARSHIP',
     ranking,
     players,
-    onPlayerChosen: startWithPlayer
+    onPlayerChosen: startWithPlayer,
+    onExit: returnToGameSelector
   } );
   createInitialState();
   loadData();

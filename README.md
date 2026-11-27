@@ -13,9 +13,10 @@ Jocs fets amb HTML5 Canvas i JavaScript pur, sense dependències ni eines de bui
   - `games.js` — llista de jocs del menú i configuració del rànquing de cadascun (`window.GAMES`).
   - `supabase-config.js` — URL i clau del projecte Supabase (no versionat; plantilla a `supabase-config.example.js`).
   - `db.js` — client de Supabase comú (`window.Db`).
+  - `auth.js` — comptes dels jugadors amb Supabase Auth (`window.Auth`).
   - `ranking.js` — rànquing Top N de cada joc, desat a Supabase (`window.Ranking`).
   - `players.js` — llista de jugadors comuna a tots els jocs, desada a Supabase (`window.Players`).
-  - `player-select.js` — pantalles de selecció de jugador i entrada del nom al canvas (`window.PlayerSelect`).
+  - `player-select.js` — pantalles de selecció de jugador, inici de sessió i creació del compte al canvas (`window.PlayerSelect`).
 
 ## Controls de l'Arkanoid
 
@@ -24,8 +25,8 @@ Jocs fets amb HTML5 Canvas i JavaScript pur, sense dependències ni eines de bui
 - **M** per silenciar/activar els efectes de so.
 - **P** o **Escape** per posar el joc en pausa; **Espai** o **Enter** per continuar.
 - **Espai** o **clic de ratolí** per disparar la pilota quan està enganxada a la pala (power-up magnètic).
-- Botó **Jocs** (amb el ratolí) a la pausa i a les pantalles finals per tornar al menú de jocs.
-- A la pantalla inicial: **fletxes amunt/avall** i **Enter** (o el **ratolí**) per triar jugador (la llista es desplaça amb les fletxes o la **roda del ratolí** quan hi ha més d'11 files); **Escape** per tornar a la selecció des de l'entrada de nom.
+- Botó **Jocs** (amb el ratolí) a la selecció de jugador, a la pausa i a les pantalles finals per tornar al menú de jocs.
+- A la pantalla inicial: **fletxes amunt/avall** i **Enter** (o el **ratolí**) per triar jugador (la llista es desplaça amb les fletxes o la **roda del ratolí** quan hi ha més d'11 files); **Escape** a la llista per tornar al menú de jocs, i a les pantalles de nom, contrasenya o email per tornar a la llista.
 
 ## Funcionalitats de l'Arkanoid
 
@@ -42,6 +43,7 @@ Jocs fets amb HTML5 Canvas i JavaScript pur, sense dependències ni eines de bui
   - **Estrella blava**: durant 30 s la pilota va ×1.5 més ràpida i s'enganxa a la pala; es dispara amb Espai o clic.
 - Pausa del joc amb P o Escape.
 - Nom de jugador i rànquing Top 10 desat a Supabase, amb selecció de jugador a la pantalla inicial. Els jugadors són comuns a tots els jocs: un jugador creat a un joc apareix a la selecció dels altres.
+- Cada jugador té contrasenya (mínim 6 caràcters), que es demana a cada partida. En crear-lo es demana també un email, que es desa de manera privada per poder recuperar la contrasenya en el futur. Els jugadors creats abans de les contrasenyes la defineixen el primer cop que es trien. L'opció **Convidat** juga sense contrasenya, però no en desa la puntuació.
 - Puntuació i vides, amb estats de victòria (per nivell i final) i derrota.
 
 ## Starship
@@ -49,7 +51,7 @@ Jocs fets amb HTML5 Canvas i JavaScript pur, sense dependències ni eines de bui
 - **Fletxes** o **WASD** per moure la nau per tota la pantalla (8 direccions).
 - Mantenir **Espai** per disparar.
 - **P** o **Escape** per posar el joc en pausa; **Espai** o **Enter** per continuar o per passar de nivell.
-- Botó **Jocs** (amb el ratolí) a la pausa i a les pantalles finals per tornar al menú.
+- Botó **Jocs** (amb el ratolí) a la selecció de jugador, a la pausa i a les pantalles finals per tornar al menú.
 
 Els asteroides cauen en vertical o en diagonal; en disparar-los, els grans es divideixen en 2 mitjans i els mitjans en 2 petits (20/50/100 punts). 3 vides: es perd una vida quan un asteroide toca la nau. 5 nivells de 60 s, cada un amb més asteroides i més ràpids. Rànquing Top 10 propi i la mateixa selecció de jugador que l'Arkanoid.
 
@@ -72,7 +74,17 @@ Els rànquings es llegeixen de Supabase: el Top 10 mostra la millor puntuació d
 
 1. Crea un projecte a [supabase.com](https://supabase.com).
 2. Al **SQL Editor** del panell, enganxa i executa `supabase/schema.sql` (es pot tornar a executar sense problemes).
-3. Copia `shared/supabase-config.example.js` a `shared/supabase-config.js` i omple-hi la **Project URL** (Project Settings → Data API) i la clau **publishable** `sb_publishable_…` (Project Settings → API Keys). No facis servir mai la clau secreta: aquest fitxer el llegeix el navegador.
+3. Copia `shared/supabase-config.example.js` a `shared/supabase-config.js` i omple-hi la **Project URL** (Project Settings → Data API) i la clau **publishable** `sb_publishable_…` (Project Settings → API Keys). No facis servir mai la clau secreta: aquest fitxer el llegeix el navegador. `authEmailDomain` és el domini dels emails interns dels comptes (no reben mai correus); deixa el de la plantilla.
+4. A **Authentication → Sign In / Providers → Email**: proveïdor actiu, altes d'usuaris permeses i **«Confirm email» desactivat** (si no, no es poden crear jugadors).
+
+**Contrasenya oblidada:** de moment no hi ha recuperació des del joc. L'administrador la pot canviar des del **SQL Editor**:
+
+```sql
+update auth.users set encrypted_password = extensions.crypt( 'nova-contrasenya', extensions.gen_salt( 'bf' ) )
+ where id = ( select user_id from players where name = 'Joan' );
+```
+
+Si s'esborra l'usuari a **Authentication → Users**, el jugador torna a quedar sense contrasenya i el primer que el triï la pot definir de nou.
 
 Sense connexió (o si falta la configuració) els jocs mostren un missatge d'error i permeten reintentar amb Enter; si una puntuació no s'ha pogut desar, la pantalla final ho indica i es pot reintentar amb R. Al pla gratuït, Supabase pausa els projectes inactius: si de cop no connecta, reactiva'l des del panell.
 

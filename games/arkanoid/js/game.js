@@ -110,7 +110,14 @@ const ranking = Ranking.create( {
 let lastRankingEntry = null;
 // Llista de jugadors comuna a tots els jocs (shared/players.js)
 const players = Players.create();
-let saveStatus = null;           // null | 'saving' | 'saved' | 'error' (desat de la partida acabada)
+let saveStatus = null;           // null | 'saving' | 'saved' | 'error' | 'guest' (desat de la partida acabada)
+let playerIsGuest = false;       // el convidat juga sense compte i no desa la puntuació
+const SAVE_STATUS_MESSAGES = {
+  saving: 'Desant puntuació…',
+  error: 'No s\'ha pogut desar la puntuació (R per reintentar)',
+  guest: 'Partida de convidat: la puntuació no es desa'
+};
+const SAVE_STATUS_COLORS = { saving: '#fff', error: '#ff6b6b', guest: '#aaa' };
 let currentRun = 0;              // s'incrementa a cada partida nova
 let loadErrorMessage = '';
 let playerSelect;
@@ -132,9 +139,13 @@ let lastInput = 'keyboard';
 // Desa la partida acabada a Supabase. currentRun evita que la resposta d'una partida
 // anterior modifiqui la taula o els missatges de la partida nova
 function addRankingEntry() {
+  if ( playerIsGuest ) {
+    saveStatus = 'guest';
+    return;
+  }
   const run = currentRun;
   saveStatus = 'saving';
-  ranking.add( { name: playerName, score, extra: currentLevel } )
+  ranking.add( { score, extra: currentLevel } )
     .then( ( entry ) => {
       if ( run !== currentRun ) return;
       lastRankingEntry = entry;
@@ -165,13 +176,15 @@ function promptForPlayer() {
   playerSelect.start();
 }
 
-function startWithPlayer( name ) {
+function startWithPlayer( name, { guest } ) {
   playerName = name;
+  playerIsGuest = guest;
   gameState = 'playing';
 }
 
 function isGamesButtonVisible() {
-  return gameState === 'paused' || gameState === 'won' || gameState === 'lost';
+  return gameState === 'paused' || gameState === 'won' || gameState === 'lost'
+    || ( gameState === 'choosePlayer' && !playerSelect.isPending() );
 }
 
 // Abandona la partida en curs (no es desa al rànquing) i torna al menú de jocs
@@ -1195,14 +1208,10 @@ function drawRankingScreen( message, continueMessage ) {
   ranking.drawTable( ctx, 200, RANKING_TABLE_TOP, lastRankingEntry );
 
   ctx.textAlign = 'center';
-  if ( saveStatus === 'saving' || saveStatus === 'error' ) {
+  if ( saveStatus !== null && saveStatus !== 'saved' ) {
     ctx.font = '18px sans-serif';
-    ctx.fillStyle = saveStatus === 'saving' ? '#fff' : '#ff6b6b';
-    ctx.fillText(
-      saveStatus === 'saving' ? 'Desant puntuació…' : 'No s\'ha pogut desar la puntuació (R per reintentar)',
-      CANVAS_WIDTH / 2,
-      CANVAS_HEIGHT - 75
-    );
+    ctx.fillStyle = SAVE_STATUS_COLORS[ saveStatus ];
+    ctx.fillText( SAVE_STATUS_MESSAGES[ saveStatus ], CANVAS_WIDTH / 2, CANVAS_HEIGHT - 75 );
   }
 
   ctx.fillStyle = '#fff';
@@ -1243,6 +1252,7 @@ function drawOverlay() {
 
   if ( gameState === 'choosePlayer' ) {
     playerSelect.draw();
+    if ( isGamesButtonVisible() ) drawGamesButton();
     return;
   }
 
@@ -1364,10 +1374,10 @@ function setupInput() {
   } );
 
   canvas.addEventListener( 'mousemove', ( e ) => {
+    gamesButtonHovered = isGamesButtonVisible() && isOverGamesButton( ...getCanvasCoordinates( e ) );
     if ( gameState === 'choosePlayer' && playerSelect.handleMouseMove( ...getCanvasCoordinates( e ) ) ) {
       return;
     }
-    gamesButtonHovered = isGamesButtonVisible() && isOverGamesButton( ...getCanvasCoordinates( e ) );
     const rect = canvas.getBoundingClientRect();
     mouseX = e.clientX - rect.left;
     lastInput = 'mouse';
@@ -1378,8 +1388,8 @@ function setupInput() {
       launchStuckBalls();
       return;
     }
-    if ( isGamesButtonVisible() ) {
-      if ( isOverGamesButton( ...getCanvasCoordinates( e ) ) ) returnToGameSelector();
+    if ( isGamesButtonVisible() && isOverGamesButton( ...getCanvasCoordinates( e ) ) ) {
+      returnToGameSelector();
       return;
     }
     if ( gameState === 'choosePlayer' ) playerSelect.handleClick( ...getCanvasCoordinates( e ) );
@@ -1402,7 +1412,8 @@ function initGame() {
     title: 'ARKANOID',
     ranking,
     players,
-    onPlayerChosen: startWithPlayer
+    onPlayerChosen: startWithPlayer,
+    onExit: returnToGameSelector
   } );
   createInitialState();
   loadData();
