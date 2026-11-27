@@ -9,9 +9,10 @@ Jocs fets amb HTML5 Canvas i JavaScript pur, sense dependències ni eines de bui
 - `games/<id>/` — cada joc, autocontingut: `index.html`, el seu JavaScript i els seus assets. Ara hi ha `games/arkanoid/` i `games/starship/`.
 - `scores/index.html` — pàgina de consulta dels rànquings de tots els jocs.
 - `supabase/schema.sql` — esquema de la base de dades (taules, vista, funcions i permisos).
+- `supabase/functions/` — Edge Functions de la recuperació de contrasenya (`request-password-reset` i `reset-password`).
 - `shared/` — codi comú, carregat amb `<script>` clàssics:
   - `games.js` — llista de jocs del menú i configuració del rànquing de cadascun (`window.GAMES`).
-  - `supabase-config.js` — URL i clau del projecte Supabase (no versionat; plantilla a `supabase-config.example.js`).
+  - `supabase-config.js` — URL i clau publishable del projecte Supabase. És versionat i es publica amb la web (GitHub Pages): aquesta clau és pública per disseny. Plantilla per a un altre projecte: `supabase-config.example.js`.
   - `db.js` — client de Supabase comú (`window.Db`).
   - `auth.js` — comptes dels jugadors amb Supabase Auth (`window.Auth`).
   - `ranking.js` — rànquing Top N de cada joc, desat a Supabase (`window.Ranking`).
@@ -43,7 +44,7 @@ Jocs fets amb HTML5 Canvas i JavaScript pur, sense dependències ni eines de bui
   - **Estrella blava**: durant 30 s la pilota va ×1.5 més ràpida i s'enganxa a la pala; es dispara amb Espai o clic.
 - Pausa del joc amb P o Escape.
 - Nom de jugador i rànquing Top 10 desat a Supabase, amb selecció de jugador a la pantalla inicial. Els jugadors són comuns a tots els jocs: un jugador creat a un joc apareix a la selecció dels altres.
-- Cada jugador té contrasenya (mínim 6 caràcters), que es demana a cada partida. En crear-lo es demana també un email, que es desa de manera privada per poder recuperar la contrasenya en el futur. Els jugadors creats abans de les contrasenyes la defineixen el primer cop que es trien. L'opció **Convidat** juga sense contrasenya, però no en desa la puntuació.
+- Cada jugador té contrasenya (mínim 6 caràcters), que es demana a cada partida. En crear-lo es demana també un email, que es desa de manera privada per poder recuperar la contrasenya: a la pantalla de contrasenya, **F2** n'envia un codi de 6 xifres a aquest email (mira també el correu brossa) i, amb el codi, se'n tria una de nova. Els jugadors creats abans de les contrasenyes la defineixen el primer cop que es trien. L'opció **Convidat** juga sense contrasenya, però no en desa la puntuació.
 - Puntuació i vides, amb estats de victòria (per nivell i final) i derrota.
 
 ## Starship
@@ -77,7 +78,13 @@ Els rànquings es llegeixen de Supabase: el Top 10 mostra la millor puntuació d
 3. Copia `shared/supabase-config.example.js` a `shared/supabase-config.js` i omple-hi la **Project URL** (Project Settings → Data API) i la clau **publishable** `sb_publishable_…` (Project Settings → API Keys). No facis servir mai la clau secreta: aquest fitxer el llegeix el navegador. `authEmailDomain` és el domini dels emails interns dels comptes (no reben mai correus); deixa el de la plantilla.
 4. A **Authentication → Sign In / Providers → Email**: proveïdor actiu, altes d'usuaris permeses i **«Confirm email» desactivat** (si no, no es poden crear jugadors).
 
-**Contrasenya oblidada:** de moment no hi ha recuperació des del joc. L'administrador la pot canviar des del **SQL Editor**:
+5. **Recuperació de contrasenya per email** (amb un compte de Gmail):
+   - Al compte de Google, activa la **verificació en dos passos** i crea una **contrasenya d'aplicació** a [myaccount.google.com/apppasswords](https://myaccount.google.com/apppasswords) (16 lletres; es mostra un sol cop).
+   - A **Edge Functions → Secrets**, afegeix `SMTP_HOST` = `smtp.gmail.com`, `SMTP_PORT` = `465`, `SMTP_USER` = l'adreça de Gmail, `SMTP_PASSWORD` = la contrasenya d'aplicació (sense espais) i `SMTP_FROM` = `Jocs <adreça@gmail.com>`. Ha de ser el port 465: les Edge Functions no poden sortir pel 25 ni pel 587.
+   - A **Edge Functions → Deploy a new function → Via Editor**, crea `request-password-reset` i `reset-password` enganxant-hi el contingut de `supabase/functions/<nom>/index.ts`, i a la configuració de cadascuna **desactiva «Verify JWT»**.
+   - Si l'email no arriba, mira els **Logs** de la funció `request-password-reset` al panell.
+
+**Pla B si falla la recuperació:** l'administrador pot canviar una contrasenya des del **SQL Editor**:
 
 ```sql
 update auth.users set encrypted_password = extensions.crypt( 'nova-contrasenya', extensions.gen_salt( 'bf' ) )

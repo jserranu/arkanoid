@@ -1,6 +1,7 @@
 // Pantalles de selecció de jugador ('list': rànquing + jugadors existents), d'entrada
-// del nom ('name'), d'inici de sessió ('password') i de creació del compte ('email',
-// 'newPassword', 'repeatPassword'), comunes a tots els jocs. Es dibuixen al canvas del joc.
+// del nom ('name'), d'inici de sessió ('password'), de creació del compte ('email',
+// 'newPassword', 'repeatPassword') i de recuperació de la contrasenya ('resetCode',
+// 'resetPassword', 'resetRepeat'), comunes a tots els jocs. Es dibuixen al canvas del joc.
 // Els comptes els gestiona shared/auth.js; el convidat juga sense contrasenya i el joc
 // no en desa la puntuació.
 window.PlayerSelect = ( () => {
@@ -18,6 +19,7 @@ window.PlayerSelect = ( () => {
   const EMAIL_MAX_LENGTH = 254;
   const EMAIL_VISIBLE_CHARS = 30;  // l'email llarg es mostra pel final perquè hi càpiga
   const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+  const RESET_CODE_LENGTH = 6;
   const ERROR_COLOR = '#ff6b6b';
   const ERROR_MESSAGES = {
     wrongPassword: 'Contrasenya incorrecta',
@@ -27,7 +29,10 @@ window.PlayerSelect = ( () => {
     server: 'Error del servidor',
     invalidEmail: 'L\'email no és vàlid',
     shortPassword: `La contrasenya ha de tenir almenys ${ PASSWORD_MIN_LENGTH } caràcters`,
-    passwordMismatch: 'Les contrasenyes no coincideixen'
+    passwordMismatch: 'Les contrasenyes no coincideixen',
+    invalidCode: 'Codi incorrecte o caducat',
+    tooManyRequests: 'Massa peticions: espera una mica i torna-ho a provar',
+    invalidPassword: `La contrasenya ha de tenir almenys ${ PASSWORD_MIN_LENGTH } caràcters`
   };
 
   function create( {
@@ -58,6 +63,9 @@ window.PlayerSelect = ( () => {
     let repeatPasswordInput = '';
     let pending = false;             // s'està esperant el servidor
     let errorMessage = null;
+    let resetCodeInput = '';         // recuperació de la contrasenya de passwordPlayer
+    let resetPasswordInput = '';
+    let resetRepeatInput = '';
 
     function guestIndex() {
       return playerOptions.length;
@@ -120,6 +128,18 @@ window.PlayerSelect = ( () => {
 
     function returnToAccountOrigin() {
       if ( accountOrigin === 'name' ) enterName(); else enterList();
+    }
+
+    function enterResetCode() {
+      resetCodeInput = '';
+      resetPasswordInput = '';
+      resetRepeatInput = '';
+      errorMessage = null;
+      screen = 'resetCode';
+    }
+
+    function returnToPassword() {
+      enterPassword( passwordPlayer );
     }
 
     // Tanca la sessió de la partida anterior: cada partida torna a demanar la contrasenya
@@ -241,6 +261,60 @@ window.PlayerSelect = ( () => {
         } );
     }
 
+    // Demana un codi de recuperació (F2). Si ja se n'han demanat massa, també es passa a la
+    // pantalla del codi: el darrer codi enviat continua valent.
+    function requestReset() {
+      pending = true;
+      errorMessage = null;
+      Auth.requestPasswordReset( passwordPlayer )
+        .then( () => {
+          pending = false;
+          enterResetCode();
+        } )
+        .catch( ( error ) => {
+          if ( error.code === 'tooManyRequests' && screen === 'password' ) enterResetCode();
+          showServerError( error );
+        } );
+    }
+
+    function confirmResetCode() {
+      if ( resetCodeInput.length !== RESET_CODE_LENGTH ) return;
+      errorMessage = null;
+      screen = 'resetPassword';
+    }
+
+    function confirmResetPassword() {
+      if ( resetPasswordInput.length < PASSWORD_MIN_LENGTH ) {
+        errorMessage = ERROR_MESSAGES.shortPassword;
+        return;
+      }
+      resetRepeatInput = '';
+      errorMessage = null;
+      screen = 'resetRepeat';
+    }
+
+    // Si el codi no val, es torna a demanar el codi; amb qualsevol altre error, Enter ho torna a provar
+    function confirmResetRepeat() {
+      if ( resetRepeatInput !== resetPasswordInput ) {
+        resetPasswordInput = '';
+        resetRepeatInput = '';
+        screen = 'resetPassword';
+        errorMessage = ERROR_MESSAGES.passwordMismatch;
+        return;
+      }
+      pending = true;
+      errorMessage = null;
+      Auth.resetPassword( passwordPlayer, resetCodeInput, resetPasswordInput )
+        .then( ( registeredName ) => {
+          pending = false;
+          playAs( registeredName );
+        } )
+        .catch( ( error ) => {
+          if ( error.code === 'invalidCode' ) enterResetCode();
+          showServerError( error );
+        } );
+    }
+
     function getListRowAt( x, y ) {
       if ( x < listLeft || x > listLeft + LIST_WIDTH ) return -1;
       const firstRowTop = LIST_HEADER_Y + LIST_ROW_HEIGHT / 2;
@@ -352,8 +426,22 @@ window.PlayerSelect = ( () => {
     function drawPassword() {
       drawInputScreen( `Contrasenya de ${ passwordPlayer }`, masked( passwordInput ), [
         'Prem Enter per començar',
+        'F2: he oblidat la contrasenya',
         'Esc per tornar'
       ] );
+    }
+
+    function drawResetCode() {
+      drawInputScreen( `Escriu el codi de ${ RESET_CODE_LENGTH } xifres`, resetCodeInput, [
+        'Prem Enter per continuar',
+        'F2: envia un altre codi',
+        'Esc per tornar'
+      ], `Si ${ passwordPlayer } té email, s\'hi ha enviat un codi` );
+    }
+
+    function drawResetPasswordScreen( label, value ) {
+      drawInputScreen( label, value, [ 'Prem Enter per continuar', 'Esc per tornar' ],
+        `Nova contrasenya de ${ passwordPlayer }` );
     }
 
     function drawAccountScreen( label, value ) {
@@ -414,13 +502,15 @@ window.PlayerSelect = ( () => {
 
     const acceptsAny = () => true;
     const acceptsEmailChar = ( key ) => key !== ' ';
+    const acceptsDigit = ( key ) => /^[0-9]$/.test( key );
 
     // Camps de text de les pantalles de contrasenya i de creació del compte.
     // Accepten un sol caràcter imprimible per tecla (e.key d'un sol caràcter).
     const TEXT_FIELDS = {
       password: {
         get: () => passwordInput, set: ( value ) => { passwordInput = value; },
-        maxLength: PASSWORD_MAX_LENGTH, accepts: acceptsAny, onEnter: confirmPassword, onEscape: enterList
+        maxLength: PASSWORD_MAX_LENGTH, accepts: acceptsAny, onEnter: confirmPassword, onEscape: enterList,
+        onF2: requestReset
       },
       email: {
         get: () => emailInput, set: ( value ) => { emailInput = value; },
@@ -433,6 +523,19 @@ window.PlayerSelect = ( () => {
       repeatPassword: {
         get: () => repeatPasswordInput, set: ( value ) => { repeatPasswordInput = value; },
         maxLength: PASSWORD_MAX_LENGTH, accepts: acceptsAny, onEnter: confirmRepeatPassword, onEscape: returnToAccountOrigin
+      },
+      resetCode: {
+        get: () => resetCodeInput, set: ( value ) => { resetCodeInput = value; },
+        maxLength: RESET_CODE_LENGTH, accepts: acceptsDigit, onEnter: confirmResetCode, onEscape: returnToPassword,
+        onF2: requestReset
+      },
+      resetPassword: {
+        get: () => resetPasswordInput, set: ( value ) => { resetPasswordInput = value; },
+        maxLength: PASSWORD_MAX_LENGTH, accepts: acceptsAny, onEnter: confirmResetPassword, onEscape: returnToPassword
+      },
+      resetRepeat: {
+        get: () => resetRepeatInput, set: ( value ) => { resetRepeatInput = value; },
+        maxLength: PASSWORD_MAX_LENGTH, accepts: acceptsAny, onEnter: confirmResetRepeat, onEscape: returnToPassword
       }
     };
 
@@ -446,6 +549,9 @@ window.PlayerSelect = ( () => {
       } else if ( e.key === 'Backspace' ) {
         e.preventDefault();
         field.set( field.get().slice( 0, -1 ) );
+      } else if ( e.key === 'F2' && field.onF2 ) {
+        e.preventDefault();
+        field.onF2();
       } else if ( !e.ctrlKey && !e.metaKey && !e.altKey && [ ...e.key ].length === 1 && field.accepts( e.key ) ) {
         e.preventDefault();
         if ( field.get().length < field.maxLength ) field.set( field.get() + e.key );
@@ -458,7 +564,10 @@ window.PlayerSelect = ( () => {
       password: handleTextFieldKey,
       email: handleTextFieldKey,
       newPassword: handleTextFieldKey,
-      repeatPassword: handleTextFieldKey
+      repeatPassword: handleTextFieldKey,
+      resetCode: handleTextFieldKey,
+      resetPassword: handleTextFieldKey,
+      resetRepeat: handleTextFieldKey
     };
     const DRAWERS = {
       list: drawList,
@@ -466,7 +575,10 @@ window.PlayerSelect = ( () => {
       password: drawPassword,
       email: () => drawAccountScreen( 'El teu email (per recuperar la contrasenya)', visibleEmail() ),
       newPassword: () => drawAccountScreen( `Tria una contrasenya (mínim ${ PASSWORD_MIN_LENGTH } caràcters)`, masked( newPasswordInput ) ),
-      repeatPassword: () => drawAccountScreen( 'Repeteix la contrasenya', masked( repeatPasswordInput ) )
+      repeatPassword: () => drawAccountScreen( 'Repeteix la contrasenya', masked( repeatPasswordInput ) ),
+      resetCode: drawResetCode,
+      resetPassword: () => drawResetPasswordScreen( `Tria una contrasenya (mínim ${ PASSWORD_MIN_LENGTH } caràcters)`, masked( resetPasswordInput ) ),
+      resetRepeat: () => drawResetPasswordScreen( 'Repeteix la contrasenya', masked( resetRepeatInput ) )
     };
 
     return {

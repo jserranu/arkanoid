@@ -154,3 +154,44 @@ revoke execute on function add_score( text, integer, integer ) from public, anon
 grant execute on function link_player( text, text ) to authenticated;
 grant execute on function touch_player() to authenticated;
 grant execute on function add_score( text, integer, integer ) to authenticated;
+
+-- Recuperació de contrasenya per email (Edge Functions request-password-reset i reset-password).
+-- Només hi accedeixen les funcions, amb la clau de servei.
+
+-- codi de recuperació vigent de cada jugador (un codi nou substitueix l'anterior)
+create table if not exists password_resets (
+  player_id  bigint primary key references players ( id ) on delete cascade,
+  code_hash  text        not null,          -- SHA-256 hex de '<player_id>:<codi>'
+  expires_at timestamptz not null,          -- 15 minuts després de demanar-lo
+  attempts   integer     not null default 0 -- codis incorrectes; amb 5 el codi deixa de valer
+);
+
+-- peticions de codi, per limitar-ne el nombre (1 per minut i 5 per hora per jugador)
+create table if not exists password_reset_requests (
+  id           bigint generated always as identity primary key,
+  player_id    bigint      not null references players ( id ) on delete cascade,
+  requested_at timestamptz not null default now()
+);
+create index if not exists password_reset_requests_player on password_reset_requests ( player_id, requested_at desc );
+
+alter table password_resets         enable row level security;   -- sense cap política
+alter table password_reset_requests enable row level security;   -- sense cap política
+revoke all on password_resets, password_reset_requests from anon, authenticated;
+-- les Edge Functions fan servir service_role, que en aquest projecte no té permisos per defecte
+grant select on players, player_contacts to service_role;
+grant select, insert, update, delete on password_resets, password_reset_requests to service_role;
+
+-- Jugador, compte i email de contacte d'un nom (sense distingir majúscules), per a les funcions
+create or replace function password_reset_target( p_name text )
+returns table ( player_id bigint, name text, user_id uuid, email text )
+language sql
+stable
+set search_path = public
+as $$
+  select p.id, p.name, p.user_id, c.email
+    from players p
+    left join player_contacts c on c.player_id = p.id
+   where lower( p.name ) = lower( p_name );
+$$;
+revoke execute on function password_reset_target( text ) from public, anon, authenticated;
+grant execute on function password_reset_target( text ) to service_role;
