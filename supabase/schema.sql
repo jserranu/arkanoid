@@ -18,12 +18,17 @@ alter table players add column if not exists user_id uuid unique references auth
 
 create table if not exists scores (
   id         bigint generated always as identity primary key,
-  game_id    text        not null check ( game_id in ( 'arkanoid', 'starship' ) ),
+  game_id    text        not null check ( game_id in ( 'arkanoid', 'starship', 'plop' ) ),
   player_id  bigint      not null references players ( id ),
   score      integer     not null check ( score >= 0 ),
   extra      integer,
   created_at timestamptz not null default now()
 );
+-- «create table if not exists» no actualitza el CHECK d'una taula que ja existeix:
+-- es recrea aquí perquè reaplicar l'script afegeixi els jocs nous.
+alter table scores drop constraint if exists scores_game_id_check;
+alter table scores add constraint scores_game_id_check
+  check ( game_id in ( 'arkanoid', 'starship', 'plop' ) );
 create index if not exists scores_game_score on scores ( game_id, score desc, created_at );
 
 -- email real de contacte del jugador (per recuperar la contrasenya); ningú no el llegeix des del client

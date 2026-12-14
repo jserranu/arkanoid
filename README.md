@@ -1,12 +1,12 @@
 
 # Joc de Arkanoid
 
-Jocs fets amb HTML5 Canvas i JavaScript pur, sense dependències ni eines de build: un Arkanoid/Breakout i **Starship** (una nau que destrueix asteroides). Obre `index.html` en un navegador: és el menú de jocs, des d'on es tria el joc (o s'obre directament `games/<id>/index.html`). No cal cap servidor; funciona amb `file://`, però cal connexió a Internet: els jugadors i les puntuacions es desen a [Supabase](https://supabase.com) (vegeu «Configuració de Supabase»).
+Jocs fets amb HTML5 Canvas i JavaScript pur, sense dependències ni eines de build: un Arkanoid/Breakout, **Starship** (una nau que destrueix asteroides) i **Plop** (un joc de plataformes amb scroll horitzontal). Obre `index.html` en un navegador: és el menú de jocs, des d'on es tria el joc (o s'obre directament `games/<id>/index.html`). No cal cap servidor; funciona amb `file://`, però cal connexió a Internet: els jugadors i les puntuacions es desen a [Supabase](https://supabase.com) (vegeu «Configuració de Supabase»).
 
 ## Estructura
 
 - `index.html` — menú de jocs (↑↓ per triar, Enter o clic per jugar), amb l'enllaç «Puntuacions» al final.
-- `games/<id>/` — cada joc, autocontingut: `index.html`, el seu JavaScript i els seus assets. Ara hi ha `games/arkanoid/` i `games/starship/`.
+- `games/<id>/` — cada joc, autocontingut: `index.html`, el seu JavaScript i els seus assets. Ara hi ha `games/arkanoid/`, `games/starship/` i `games/plop/`.
 - `scores/index.html` — pàgina de consulta dels rànquings de tots els jocs.
 - `supabase/schema.sql` — esquema de la base de dades (taules, vista, funcions i permisos).
 - `supabase/functions/` — Edge Functions de la recuperació de contrasenya (`request-password-reset` i `reset-password`).
@@ -70,6 +70,16 @@ El tret triple i l'escut es mantenen en perdre una vida i en passar de nivell, i
 
 **Qüestionari de províncies:** als 30 s de cada nivell el joc s'atura i es fan 3 preguntes tipus test (A-D) sobre les províncies d'Espanya (capital, comunitat o quina província pertany a una comunitat), amb 20 s en total. Es respon amb **↑↓** i **Enter** o amb el ratolí. Encertar-les totes dona una habilitat; fallar-ne alguna o esgotar el temps en resta una. Al final es mostra la resposta correcta de cada pregunta. Amb **V** es gasta una habilitat i, durant 30 s, les bales (grogues) persegueixen l'asteroide més proper. Les habilitats s'acumulen durant la partida i el HUD les mostra sota la puntuació.
 
+## Plop
+
+- **Fletxes esquerra/dreta** o **A/D** per caminar.
+- **Espai**, **fletxa amunt** o **W** per saltar des de terra: un toc curt fa un salt més baix que mantenir la tecla.
+- Mantenir la tecla de salt mentre el personatge cau el fa **flotar** amb una fulla: baixa lentament, sense límit de temps, però no puja.
+- **P** o **Escape** per posar el joc en pausa; **Espai** o **Enter** per continuar o per passar de nivell.
+- Botó **Jocs** (amb el ratolí) a la selecció de jugador, a la pausa i a les pantalles finals per tornar al menú.
+
+Un gla amb barret ha d'arribar a la bandera de la meta de cada un dels 5 nivells, cada vegada més llargs. La càmera el segueix en horitzontal. Cada nivell té 200 s. Es perd una vida en tocar unes punxes, en caure per un forat, en esgotar el temps o en tocar un escarabat de costat o per sota. Caure-li a sobre l'elimina (50 punts) i fa rebotar el personatge. En perdre una vida el nivell torna a començar des del principi (monedes i enemics inclosos), però la puntuació es manté. 3 vides, sense vides extra. Les monedes valen 10 punts i la meta 500, més 10 per segon que quedi. A partir del nivell 3 hi ha forats que només es poden creuar flotant. Rànquing Top 10 propi i la mateixa selecció de jugador que els altres jocs.
+
 ## Puntuacions
 
 Des del menú, l'enllaç **Puntuacions** obre `scores/index.html`, una pàgina de només consulta amb una pestanya per joc i la taula del seu Top 10 (#, nom, punts, nivell i data). **Fletxes esquerra/dreta** o clic per canviar de joc; **Escape** o l'enllaç «Tornar al menú» per tornar.
@@ -102,4 +112,4 @@ Sense connexió (o si falta la configuració) els jocs mostren un missatge d'err
 
 ## Desenvolupament
 
-Aquest projecte s'ha construït seguint un flux de treball basat en specs: cada funcionalitat es defineix primer a `specs/NN-slug.md` (comanda `/spec`) i, un cop aprovada, s'implementa pas a pas amb `/spec-impl`. Actualment hi ha 9 specs implementades a `specs/`. Vegeu `CLAUDE.md` per als detalls del flux i l'historial de specs implementades.
+Aquest projecte s'ha construït seguint un flux de treball basat en specs: cada funcionalitat es defineix primer a `specs/NN-slug.md` (comanda `/spec`) i, un cop aprovada, s'implementa pas a pas amb `/spec-impl`. Les specs (01-21) són a `specs/`. Vegeu `CLAUDE.md` per als detalls del flux i l'historial de specs implementades.

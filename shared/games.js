@@ -11,5 +11,10 @@ window.GAMES = [
     id: 'starship',
     label: 'Starship',
     ranking: { gameId: 'starship', extraField: 'level', extraLabel: 'Nivell' }
+  },
+  {
+    id: 'plop',
+    label: 'Plop',
+    ranking: { gameId: 'plop', extraField: 'level', extraLabel: 'Nivell' }
   }
 ];
