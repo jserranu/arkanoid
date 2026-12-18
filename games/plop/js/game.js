@@ -64,6 +64,44 @@ const SPIKE_INSET = 4;                    // marge lateral de la zona mortal de 
 const SPIKE_COUNT = 3;                    // punxes dibuixades per rajola
 const SPIKE_COLOR = '#b0bec5';
 const SPIKE_EDGE_COLOR = '#455a64';
+// Power-up de fulla: el deixen anar els enemics eliminats (a l'atzar) i les caselles '!'
+const POWER_UP_DROP_CHANCE = 0.25;
+const POWER_UP_SIZE = 24;
+const POWER_UP_POP_SPEED = 6;
+const POWER_UP_LIFETIME_FRAMES = 8 * FPS;
+const POWER_UP_BLINK_FRAMES = 3 * FPS;    // darrers frames en què parpelleja abans de desaparèixer
+const LEAF_DURATION_FRAMES = 10 * FPS;
+const LEAF_WARNING_FRAMES = 2 * FPS;      // l'aura parpelleja quan queda menys d'aquest temps
+// Enemics voladors: van i vénen en una franja fixa fent ones i travessen les rajoles
+const FLYER_WIDTH = 32;
+const FLYER_HEIGHT = 24;
+const FLYER_SPEED = 1.5;
+const FLYER_RANGE = 3 * TILE_SIZE;        // distància màxima a cada costat del punt inicial
+const FLYER_AMPLITUDE = 20;
+const FLYER_WAVE_FRAMES = 90;             // període de l'ona vertical
+const FLYER_POINTS = 100;
+const FLYER_FLAP_SPEED = 0.5;             // radians per frame del batec de les ales
+const FLYER_BODY_COLOR = '#ff8a3d';
+const FLYER_STRIPE_COLOR = '#5d2e0c';
+const FLYER_WING_COLOR = 'rgba(225, 245, 254, 0.75)';
+const FLYER_EDGE_COLOR = '#4e342e';
+// Caselles sorpresa ('?' monedes, '!' power-up), sòlides
+const COIN_BOX_HITS = 5;
+const BOX_BUMP_FRAMES = 8;
+const BOX_BUMP_HEIGHT = 6;
+const BOX_COIN_FRAMES = 0.5 * FPS;
+const BOX_COLOR = '#f9a825';
+const BOX_EDGE_COLOR = '#c17900';
+const BOX_MARK_COLOR = '#fff8e1';
+const BOX_EMPTY_COLOR = '#8d6e63';
+const BOX_EMPTY_EDGE_COLOR = '#5d4037';
+const LEAF_COLOR = '#43a047';
+const LEAF_EDGE_COLOR = '#1b5e20';
+const POWER_UP_BLINK_TICKS = 8;           // frames visible / invisible del parpelleig (fulla i aura)
+const LEAF_AURA_RADIUS = 36;
+const LEAF_AURA_INNER_COLOR = 'rgba(102, 187, 106, 0.55)';
+const LEAF_AURA_OUTER_COLOR = 'rgba(102, 187, 106, 0)';
+const HUD_LINE_HEIGHT = 32;               // segona línia del HUD (efecte de fulla)
 // Identificador del joc a la taula scores de Supabase (ha de coincidir amb shared/games.js)
 const RANKING_GAME_ID = 'plop';
 const RANKING_TABLE_TOP = 150;
@@ -112,6 +150,11 @@ let enemies;        // { x, y, vx, alive }; després de loadLevel, x/y = cantona
 let spikes;         // { x, y }
 let playerStart;    // { x, y }
 let goal;           // { x, y }
+let flyers;         // { x, y, startX, baseY, vx, waveFrame, alive }; x/y = cantonada superior esquerra
+let boxes;          // { col, row, type: 'coins' | 'powerUp', hitsLeft, bumpFrames }; també són rajoles sòlides
+let boxCoins;       // { x, y, frames } monedes que surten d'una casella (només visuals)
+let powerUps;       // { x, y, vy, frames } fulles al món
+let leafFrames = 0; // frames restants de l'efecte de fulla (0 = inactiu)
 let cameraX = 0;
 // x/y = cantonada superior esquerra de la hitbox; animation: 'idle' | 'walk' | 'jump' | 'float'
 let player;
@@ -200,13 +243,21 @@ function createInitialState() {
 
 // Converteix el mapa de text d'un nivell en rajoles sòlides i en les llistes d'elements
 function parseLevel( map ) {
-  const parsed = { tiles: [], coins: [], enemies: [], spikes: [], start: null, goal: null };
+  const parsed = { tiles: [], coins: [], enemies: [], spikes: [], flyers: [], boxes: [], start: null, goal: null };
   map.forEach( ( line, row ) => {
     parsed.tiles.push( [] );
     [ ...line ].forEach( ( ch, col ) => {
       const position = { x: col * TILE_SIZE, y: row * TILE_SIZE };
-      parsed.tiles[ row ].push( ch === '#' );
+      parsed.tiles[ row ].push( ch === '#' || ch === '?' || ch === '!' );
       if ( ch === 'o' ) parsed.coins.push( { ...position, collected: false } );
+      else if ( ch === '?' ) parsed.boxes.push( { col, row, type: 'coins', hitsLeft: COIN_BOX_HITS, bumpFrames: 0 } );
+      else if ( ch === '!' ) parsed.boxes.push( { col, row, type: 'powerUp', hitsLeft: 1, bumpFrames: 0 } );
+      else if ( ch === 'v' ) {
+        // centrat a la seva rajola; startX és el centre de la franja per on anirà i vindrà
+        const x = position.x + ( TILE_SIZE - FLYER_WIDTH ) / 2;
+        const y = position.y + ( TILE_SIZE - FLYER_HEIGHT ) / 2;
+        parsed.flyers.push( { x, y, startX: x, baseY: y, vx: -FLYER_SPEED, waveFrame: 0, alive: true } );
+      }
       else if ( ch === 'e' ) parsed.enemies.push( { ...position, vx: 0, alive: true } );
       else if ( ch === '^' ) parsed.spikes.push( position );
       else if ( ch === 'P' ) parsed.start = position;
@@ -226,6 +277,11 @@ function loadLevel() {
   spikes = parsed.spikes;
   playerStart = parsed.start;
   goal = parsed.goal;
+  flyers = parsed.flyers;
+  boxes = parsed.boxes;
+  boxCoins = [];
+  powerUps = [];
+  leafFrames = 0;
   enemies.forEach( placeEnemy );
   levelFrames = 0;
   resetPlayer();
@@ -257,18 +313,49 @@ function updateEnemies() {
   }
 }
 
-// Trepitjar: el personatge baixa i té la base per sobre de la meitat de l'enemic. Qualsevol altre contacte el mata.
-function checkEnemies() {
-  for ( const enemy of enemies ) {
-    if ( !enemy.alive || !playerOverlaps( enemy.x, enemy.y, ENEMY_WIDTH, ENEMY_HEIGHT ) ) continue;
-    if ( player.vy > 0 && player.y + PLAYER_HITBOX.height < enemy.y + ENEMY_HEIGHT / 2 ) {
-      enemy.alive = false;
-      score += ENEMY_POINTS;
+// Elimina un enemic (escarabat o volador), en suma els punts i, a l'atzar, deixa anar una fulla al seu centre
+function defeatEnemy( enemy, width, height, points ) {
+  enemy.alive = false;
+  score += points;
+  if ( Math.random() < POWER_UP_DROP_CHANCE ) spawnPowerUp( enemy.x + width / 2, enemy.y + height / 2 );
+}
+
+// Trepitjar: el personatge baixa i té la base per sobre de la meitat de l'enemic. Qualsevol altre contacte
+// el mata, tret que tingui l'efecte de fulla: llavors mor l'enemic, sense rebot. Retorna si el personatge ha mort.
+function checkEnemyContacts( list, width, height, points ) {
+  for ( const enemy of list ) {
+    if ( !enemy.alive || !playerOverlaps( enemy.x, enemy.y, width, height ) ) continue;
+    if ( player.vy > 0 && player.y + PLAYER_HITBOX.height < enemy.y + height / 2 ) {
+      defeatEnemy( enemy, width, height, points );
       player.vy = -STOMP_BOUNCE_SPEED;
+    } else if ( leafFrames > 0 ) {
+      defeatEnemy( enemy, width, height, points );
     } else {
       killPlayer();
-      return;
+      return true;
     }
+  }
+  return false;
+}
+
+function checkEnemies() {
+  if ( checkEnemyContacts( enemies, ENEMY_WIDTH, ENEMY_HEIGHT, ENEMY_POINTS ) ) return;
+  checkEnemyContacts( flyers, FLYER_WIDTH, FLYER_HEIGHT, FLYER_POINTS );
+}
+
+// Voladors: van i vénen dins de la seva franja (retallada al nivell) i fan una ona vertical; travessen les rajoles
+function updateFlyers() {
+  for ( const flyer of flyers ) {
+    if ( !flyer.alive ) continue;
+    const minX = Math.max( 0, flyer.startX - FLYER_RANGE );
+    const maxX = Math.min( levelWidth - FLYER_WIDTH, flyer.startX + FLYER_RANGE );
+    flyer.x += flyer.vx;
+    if ( flyer.x <= minX || flyer.x >= maxX ) {
+      flyer.x = Math.max( minX, Math.min( flyer.x, maxX ) );
+      flyer.vx = -flyer.vx;
+    }
+    flyer.waveFrame++;
+    flyer.y = flyer.baseY + FLYER_AMPLITUDE * Math.sin( 2 * Math.PI * flyer.waveFrame / FLYER_WAVE_FRAMES );
   }
 }
 
@@ -385,6 +472,74 @@ function collidesWithTiles() {
   return false;
 }
 
+// Cop de cap contra el sostre: si hi ha caselles a la fila tocada, només compta la més propera
+// al centre horitzontal del personatge
+function hitBoxFromBelow( r ) {
+  const centerX = player.x + PLAYER_HITBOX.width / 2;
+  let target = null;
+  for ( let col = r.firstCol; col <= r.lastCol; col++ ) {
+    const box = findBox( r.firstRow, col );
+    if ( box && ( !target || Math.abs( ( col + 0.5 ) * TILE_SIZE - centerX ) < Math.abs( ( target.col + 0.5 ) * TILE_SIZE - centerX ) ) ) {
+      target = box;
+    }
+  }
+  if ( !target || target.hitsLeft <= 0 ) return;   // una casella buida és un sostre normal
+  target.hitsLeft--;
+  target.bumpFrames = BOX_BUMP_FRAMES;
+  if ( target.type === 'coins' ) {
+    score += COIN_POINTS;
+    boxCoins.push( { x: ( target.col + 0.5 ) * TILE_SIZE, y: target.row * TILE_SIZE, frames: 0 } );
+  } else {
+    spawnPowerUp( ( target.col + 0.5 ) * TILE_SIZE, target.row * TILE_SIZE - POWER_UP_SIZE / 2 );
+  }
+}
+
+function rectTouchesSolid( x, y, width, height ) {
+  for ( let row = Math.floor( y / TILE_SIZE ); row <= Math.ceil( ( y + height ) / TILE_SIZE ) - 1; row++ ) {
+    for ( let col = Math.floor( x / TILE_SIZE ); col <= Math.ceil( ( x + width ) / TILE_SIZE ) - 1; col++ ) {
+      if ( isSolidTile( row, col ) ) return true;
+    }
+  }
+  return false;
+}
+
+// Crea una fulla centrada a (centerX, centerY) que surt amb un saltet; si neix dins d'una rajola, es puja a sobre
+function spawnPowerUp( centerX, centerY ) {
+  const powerUp = { x: centerX - POWER_UP_SIZE / 2, y: centerY - POWER_UP_SIZE / 2, vy: -POWER_UP_POP_SPEED, frames: 0 };
+  for ( let i = 0; i < tiles.length && rectTouchesSolid( powerUp.x, powerUp.y, POWER_UP_SIZE, POWER_UP_SIZE ); i++ ) {
+    powerUp.y = ( Math.ceil( ( powerUp.y + POWER_UP_SIZE ) / TILE_SIZE ) - 1 ) * TILE_SIZE - POWER_UP_SIZE;
+  }
+  powerUps.push( powerUp );
+}
+
+// Gravetat i col·lisió vertical amb les rajoles; desapareix en caure per un forat, en esgotar-se o en recollir-la
+function updatePowerUps() {
+  for ( const powerUp of powerUps ) {
+    powerUp.frames++;
+    powerUp.vy = Math.min( powerUp.vy + GRAVITY, MAX_FALL_SPEED );
+    powerUp.y += powerUp.vy;
+    if ( rectTouchesSolid( powerUp.x, powerUp.y, POWER_UP_SIZE, POWER_UP_SIZE ) ) {
+      powerUp.y = powerUp.vy > 0
+        ? ( Math.ceil( ( powerUp.y + POWER_UP_SIZE ) / TILE_SIZE ) - 1 ) * TILE_SIZE - POWER_UP_SIZE
+        : ( Math.floor( powerUp.y / TILE_SIZE ) + 1 ) * TILE_SIZE;
+      powerUp.vy = 0;
+    }
+    if ( playerOverlaps( powerUp.x, powerUp.y, POWER_UP_SIZE, POWER_UP_SIZE ) ) {
+      leafFrames = LEAF_DURATION_FRAMES;   // tornar-la a agafar reinicia la durada
+      powerUp.frames = POWER_UP_LIFETIME_FRAMES;
+    }
+  }
+  powerUps = powerUps.filter( ( p ) => p.frames < POWER_UP_LIFETIME_FRAMES && p.y < CANVAS_HEIGHT );
+}
+
+function updateBoxes() {
+  for ( const box of boxes ) {
+    if ( box.bumpFrames > 0 ) box.bumpFrames--;
+  }
+  boxCoins.forEach( ( coin ) => coin.frames++ );
+  boxCoins = boxCoins.filter( ( coin ) => coin.frames < BOX_COIN_FRAMES );
+}
+
 // Moviment per eixos: primer X i després Y, i en cada eix es recol·loca contra la rajola tocada
 function movePlayer() {
   player.x += player.vx;
@@ -401,6 +556,7 @@ function movePlayer() {
       player.y = r.lastRow * TILE_SIZE - PLAYER_HITBOX.height;
       player.onGround = true;
     } else {
+      if ( player.vy < 0 ) hitBoxFromBelow( r );
       player.y = ( r.firstRow + 1 ) * TILE_SIZE;   // cop de cap al sostre
     }
     player.vy = 0;
@@ -445,6 +601,7 @@ function checkDeath() {
 // Atura el joc i comença l'animació de mort; la vida es resta en acabar-la (updateDying)
 function killPlayer() {
   gameState = 'dying';
+  leafFrames = 0;   // l'efecte de fulla es perd en morir
   dyingFrames = 0;
   player.vx = 0;
   player.vy = 0;
@@ -501,8 +658,12 @@ function update() {
   }
   if ( gameState !== 'playing' ) return;
   levelFrames++;
+  if ( leafFrames > 0 ) leafFrames--;
   updatePlayer();
+  updateBoxes();
   updateEnemies();
+  updateFlyers();
+  updatePowerUps();
   updateCoins();
   checkGoal();
   if ( gameState === 'playing' ) checkEnemies();
@@ -528,7 +689,7 @@ function drawTiles() {
   const lastCol = Math.min( tiles[ 0 ].length - 1, Math.floor( ( cameraX + CANVAS_WIDTH ) / TILE_SIZE ) );
   for ( let row = 0; row < tiles.length; row++ ) {
     for ( let col = firstCol; col <= lastCol; col++ ) {
-      if ( !tiles[ row ][ col ] ) continue;
+      if ( !tiles[ row ][ col ] || findBox( row, col ) ) continue;   // les caselles es dibuixen a drawBoxes()
       const x = Math.round( col * TILE_SIZE - cameraX );
       const y = row * TILE_SIZE;
       ctx.fillStyle = DIRT_COLOR;
@@ -540,6 +701,84 @@ function drawTiles() {
         ctx.fillRect( x, y, TILE_SIZE, GRASS_HEIGHT );
       }
     }
+  }
+}
+
+function findBox( row, col ) {
+  return boxes.find( box => box.row === row && box.col === col ) || null;
+}
+
+// Plena: daurada amb un '?' (també les de power-up, perquè el contingut sigui una sorpresa). Buida: marró, sense signe.
+function drawBoxes() {
+  for ( const box of boxes ) {
+    if ( !isVisible( box.col * TILE_SIZE, TILE_SIZE ) ) continue;
+    const x = Math.round( box.col * TILE_SIZE - cameraX );
+    // en picar-la puja BOX_BUMP_HEIGHT i torna, en BOX_BUMP_FRAMES
+    const y = box.row * TILE_SIZE - Math.round( BOX_BUMP_HEIGHT * Math.sin( Math.PI * box.bumpFrames / BOX_BUMP_FRAMES ) );
+    const full = box.hitsLeft > 0;
+    ctx.fillStyle = full ? BOX_COLOR : BOX_EMPTY_COLOR;
+    ctx.fillRect( x, y, TILE_SIZE, TILE_SIZE );
+    ctx.strokeStyle = full ? BOX_EDGE_COLOR : BOX_EMPTY_EDGE_COLOR;
+    ctx.lineWidth = 2;
+    ctx.strokeRect( x + 1, y + 1, TILE_SIZE - 2, TILE_SIZE - 2 );
+    if ( full ) {
+      ctx.fillStyle = BOX_MARK_COLOR;
+      ctx.font = 'bold 26px Arial';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText( '?', x + TILE_SIZE / 2, y + TILE_SIZE / 2 + 1 );
+    }
+  }
+}
+
+// Moneda que surt d'una casella: puja girant (amplada variable) i desapareix; els punts ja s'han sumat
+function drawBoxCoins() {
+  for ( const coin of boxCoins ) {
+    const progress = coin.frames / BOX_COIN_FRAMES;
+    const centerX = coin.x - cameraX;
+    const centerY = coin.y - COIN_RADIUS - progress * TILE_SIZE * 1.5;
+    ctx.fillStyle = COIN_COLOR;
+    ctx.strokeStyle = COIN_EDGE_COLOR;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.ellipse( centerX, centerY, Math.max( 1, COIN_RADIUS * 0.8 * Math.abs( Math.cos( progress * Math.PI * 3 ) ) ), COIN_RADIUS, 0, 0, Math.PI * 2 );
+    ctx.fill();
+    ctx.stroke();
+  }
+}
+
+// Fulla de roure inclinada: limbe amb tres parells de lòbuls, nervi central i pecíol. També s'usa al HUD.
+function drawLeafIcon( centerX, centerY, size ) {
+  const s = size / 24;   // el dibuix es defineix per a una mida de 24 px
+  ctx.save();
+  ctx.translate( centerX, centerY );
+  ctx.rotate( -Math.PI / 6 );
+  ctx.scale( s, s );
+  ctx.fillStyle = LEAF_COLOR;
+  ctx.strokeStyle = LEAF_EDGE_COLOR;
+  ctx.lineWidth = 1.5 / s;
+  ctx.beginPath();
+  ctx.ellipse( 0, -1, 5, 10, 0, 0, Math.PI * 2 );
+  for ( const [ y, r ] of [ [ -7, 3 ], [ -1, 4 ], [ 5, 3.5 ] ] ) {
+    ctx.moveTo( -4 + r, y );
+    ctx.arc( -4, y, r, 0, Math.PI * 2 );
+    ctx.moveTo( 4 + r, y );
+    ctx.arc( 4, y, r, 0, Math.PI * 2 );
+  }
+  ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo( 0, -10 );
+  ctx.lineTo( 0, 12 );   // nervi central i pecíol
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawPowerUps() {
+  for ( const powerUp of powerUps ) {
+    if ( !isVisible( powerUp.x, POWER_UP_SIZE ) ) continue;
+    const blinking = powerUp.frames >= POWER_UP_LIFETIME_FRAMES - POWER_UP_BLINK_FRAMES;
+    if ( blinking && Math.floor( powerUp.frames / POWER_UP_BLINK_TICKS ) % 2 === 1 ) continue;
+    drawLeafIcon( powerUp.x + POWER_UP_SIZE / 2 - cameraX, powerUp.y + POWER_UP_SIZE / 2, POWER_UP_SIZE );
   }
 }
 
@@ -603,6 +842,49 @@ function drawEnemies() {
   }
 }
 
+// Volador: cos taronja amb ratlles, ales translúcides que bateguen i un ull cap on vola
+function drawFlyers() {
+  for ( const flyer of flyers ) {
+    if ( !flyer.alive || !isVisible( flyer.x, FLYER_WIDTH ) ) continue;
+    const centerX = Math.round( flyer.x - cameraX ) + FLYER_WIDTH / 2;
+    const centerY = Math.round( flyer.y ) + FLYER_HEIGHT / 2 + 3;
+    const facing = flyer.vx > 0 ? 1 : -1;
+    const flap = Math.abs( Math.sin( flyer.waveFrame * FLYER_FLAP_SPEED ) );
+    ctx.fillStyle = FLYER_WING_COLOR;
+    ctx.strokeStyle = FLYER_EDGE_COLOR;
+    ctx.lineWidth = 1;
+    for ( const side of [ -1, 1 ] ) {
+      ctx.beginPath();
+      ctx.ellipse( centerX + side * 5, centerY - 8, 5, 3 + 7 * flap, side * 0.4, 0, Math.PI * 2 );
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.fillStyle = FLYER_BODY_COLOR;
+    ctx.beginPath();
+    ctx.ellipse( centerX, centerY, FLYER_WIDTH / 2 - 2, FLYER_HEIGHT / 2 - 4, 0, 0, Math.PI * 2 );
+    ctx.fill();
+    ctx.stroke();
+    ctx.strokeStyle = FLYER_STRIPE_COLOR;
+    ctx.lineWidth = 3;
+    for ( const offset of [ -4, 3 ] ) {
+      ctx.beginPath();
+      ctx.moveTo( centerX - facing * offset, centerY - 6 );
+      ctx.lineTo( centerX - facing * offset, centerY + 6 );
+      ctx.stroke();
+    }
+    ctx.lineWidth = 1;
+    const eyeX = centerX + facing * 9;
+    ctx.fillStyle = '#fff';
+    ctx.beginPath();
+    ctx.arc( eyeX, centerY - 2, 3.5, 0, Math.PI * 2 );
+    ctx.fill();
+    ctx.fillStyle = '#000';
+    ctx.beginPath();
+    ctx.arc( eyeX + facing * 1.2, centerY - 2, 1.8, 0, Math.PI * 2 );
+    ctx.fill();
+  }
+}
+
 // Punxes: triangles grisos a la meitat inferior de la rajola
 function drawSpikes() {
   const spikeWidth = TILE_SIZE / SPIKE_COUNT;
@@ -660,6 +942,12 @@ function drawHUD() {
   const y = HUD_MARGIN + 10;
   drawHudText( 'Punts: ' + score, HUD_MARGIN, y, 'left' );
   drawHudText( 'Nivell ' + level + ' · ' + getRemainingSeconds() + ' s', CANVAS_WIDTH / 2, y, 'center' );
+  if ( leafFrames > 0 ) {
+    // efecte de fulla: icona i segons restants arrodonits cap amunt, sota la puntuació
+    const leafY = y + HUD_LINE_HEIGHT;
+    drawLeafIcon( HUD_MARGIN + POWER_UP_SIZE / 2, leafY, POWER_UP_SIZE );
+    drawHudText( Math.ceil( leafFrames / FPS ) + ' s', HUD_MARGIN + POWER_UP_SIZE + 6, leafY, 'left' );
+  }
   if ( !spritesheet ) return;
   for ( let i = 0; i < lives; i++ ) {
     const x = CANVAS_WIDTH - HUD_MARGIN - ( i + 1 ) * LIFE_ICON_SIZE;
@@ -765,6 +1053,21 @@ function drawOverlay() {
   if ( isGamesButtonVisible() ) drawGamesButton();
 }
 
+// Aura verda al voltant de la hitbox mentre dura l'efecte de fulla; parpelleja quan s'acaba
+function drawLeafAura() {
+  if ( leafFrames <= 0 ) return;
+  if ( leafFrames < LEAF_WARNING_FRAMES && Math.floor( leafFrames / POWER_UP_BLINK_TICKS ) % 2 === 1 ) return;
+  const centerX = player.x + PLAYER_HITBOX.width / 2 - cameraX;
+  const centerY = player.y + PLAYER_HITBOX.height / 2;
+  const gradient = ctx.createRadialGradient( centerX, centerY, LEAF_AURA_RADIUS / 3, centerX, centerY, LEAF_AURA_RADIUS );
+  gradient.addColorStop( 0, LEAF_AURA_INNER_COLOR );
+  gradient.addColorStop( 1, LEAF_AURA_OUTER_COLOR );
+  ctx.fillStyle = gradient;
+  ctx.beginPath();
+  ctx.arc( centerX, centerY, LEAF_AURA_RADIUS, 0, Math.PI * 2 );
+  ctx.fill();
+}
+
 // El frame de 64×64 es dibuixa a mida real, centrat en horitzontal sobre la hitbox i amb els peus a la seva base
 function drawPlayer() {
   if ( !spritesheet ) return;
@@ -772,6 +1075,7 @@ function drawPlayer() {
   const row = config.row !== undefined ? config.row : config[ player.facing ];
   const dx = Math.round( player.x + PLAYER_HITBOX.width / 2 - SPRITE_SIZE / 2 - cameraX );
   const dy = Math.round( player.y + PLAYER_HITBOX.height - SPRITE_FOOT_Y );
+  drawLeafAura();
   ctx.drawImage( spritesheet, player.animFrame * SPRITE_SIZE, row * SPRITE_SIZE, SPRITE_SIZE, SPRITE_SIZE,
     dx, dy, SPRITE_SIZE, SPRITE_SIZE );
 }
@@ -783,10 +1087,14 @@ function gameLoop() {
 
   drawBackground();
   drawTiles();
+  drawBoxCoins();   // abans de les caselles: la moneda en surt per darrere
+  drawBoxes();
   drawGoal();
   drawSpikes();
   drawCoins();
   drawEnemies();
+  drawFlyers();
+  drawPowerUps();
   drawPlayer();
   drawHUD();
   drawOverlay();
