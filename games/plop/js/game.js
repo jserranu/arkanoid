@@ -95,13 +95,27 @@ const BOX_EDGE_COLOR = '#c17900';
 const BOX_MARK_COLOR = '#fff8e1';
 const BOX_EMPTY_COLOR = '#8d6e63';
 const BOX_EMPTY_EDGE_COLOR = '#5d4037';
+// Capses de fusta: sòlides, es poden absorbir (fins a MAX_CARRIED_CRATES) i llançar contra els enemics
+const ABSORB_KEY = 'KeyX';
+const THROW_KEY = 'KeyC';
+const MAX_CARRIED_CRATES = 2;
+const ABSORB_RANGE = 3 * TILE_SIZE;       // distància horitzontal màxima entre vores
+const ABSORB_FRAMES = 12;
+const THROWN_CRATE_SIZE = 28;
+const THROWN_CRATE_SPEED = 10;            // px/frame
+const CRATE_BREAK_FRAMES = 20;
+const CARRIED_CRATE_SCALE = 0.5;          // amplada extra del dibuix del personatge per capsa
+const CRATE_ICON_SIZE = 24;               // icona del HUD
+const CRATE_COLOR = '#e0b070';
+const CRATE_FRAME_COLOR = '#b9803f';
+const CRATE_EDGE_COLOR = '#6d4520';
 const LEAF_COLOR = '#43a047';
 const LEAF_EDGE_COLOR = '#1b5e20';
 const POWER_UP_BLINK_TICKS = 8;           // frames visible / invisible del parpelleig (fulla i aura)
 const LEAF_AURA_RADIUS = 36;
 const LEAF_AURA_INNER_COLOR = 'rgba(102, 187, 106, 0.55)';
 const LEAF_AURA_OUTER_COLOR = 'rgba(102, 187, 106, 0)';
-const HUD_LINE_HEIGHT = 32;               // segona línia del HUD (efecte de fulla)
+const HUD_LINE_HEIGHT = 32;               // segona línia del HUD: efecte de fulla; tercera: capses que porta
 // Identificador del joc a la taula scores de Supabase (ha de coincidir amb shared/games.js)
 const RANKING_GAME_ID = 'plop';
 const RANKING_TABLE_TOP = 150;
@@ -155,6 +169,13 @@ let boxes;          // { col, row, type: 'coins' | 'powerUp', hitsLeft, bumpFram
 let boxCoins;       // { x, y, frames } monedes que surten d'una casella (només visuals)
 let powerUps;       // { x, y, vy, frames } fulles al món
 let leafFrames = 0; // frames restants de l'efecte de fulla (0 = inactiu)
+let crates;         // { col, row, offsetY, vy }; offsetY <= 0: desplaçament visual mentre cau
+let carriedCrates;  // 0..MAX_CARRIED_CRATES
+let thrownCrates;   // { x, y, vx }; x/y = cantonada superior esquerra
+let absorbedCrates; // { x, y, frames } animació de xuclat (només visual)
+let crateBreaks;    // { x, y, frames } fragments (només visual); x/y = centre
+let absorbRequested;   // s'ha premut ABSORB_KEY (no autorepetició) des de l'últim update
+let throwRequested;    // s'ha premut THROW_KEY (no autorepetició) des de l'últim update
 let cameraX = 0;
 // x/y = cantonada superior esquerra de la hitbox; animation: 'idle' | 'walk' | 'jump' | 'float'
 let player;
@@ -243,7 +264,7 @@ function createInitialState() {
 
 // Converteix el mapa de text d'un nivell en rajoles sòlides i en les llistes d'elements
 function parseLevel( map ) {
-  const parsed = { tiles: [], coins: [], enemies: [], spikes: [], flyers: [], boxes: [], start: null, goal: null };
+  const parsed = { tiles: [], coins: [], enemies: [], spikes: [], flyers: [], boxes: [], crates: [], start: null, goal: null };
   map.forEach( ( line, row ) => {
     parsed.tiles.push( [] );
     [ ...line ].forEach( ( ch, col ) => {
@@ -252,6 +273,8 @@ function parseLevel( map ) {
       if ( ch === 'o' ) parsed.coins.push( { ...position, collected: false } );
       else if ( ch === '?' ) parsed.boxes.push( { col, row, type: 'coins', hitsLeft: COIN_BOX_HITS, bumpFrames: 0 } );
       else if ( ch === '!' ) parsed.boxes.push( { col, row, type: 'powerUp', hitsLeft: 1, bumpFrames: 0 } );
+      // les capses no es marquen a tiles perquè es mouen i desapareixen: les té en compte isSolidTile()
+      else if ( ch === 'c' ) parsed.crates.push( { col, row, offsetY: 0, vy: 0 } );
       else if ( ch === 'v' ) {
         // centrat a la seva rajola; startX és el centre de la franja per on anirà i vindrà
         const x = position.x + ( TILE_SIZE - FLYER_WIDTH ) / 2;
@@ -282,6 +305,13 @@ function loadLevel() {
   boxCoins = [];
   powerUps = [];
   leafFrames = 0;
+  crates = parsed.crates;   // abans de placeEnemy(), que consulta isSolidTile()
+  carriedCrates = 0;
+  thrownCrates = [];
+  absorbedCrates = [];
+  crateBreaks = [];
+  absorbRequested = false;
+  throwRequested = false;
   enemies.forEach( placeEnemy );
   levelFrames = 0;
   resetPlayer();
@@ -532,6 +562,142 @@ function updatePowerUps() {
   powerUps = powerUps.filter( ( p ) => p.frames < POWER_UP_LIFETIME_FRAMES && p.y < CANVAS_HEIGHT );
 }
 
+// Capsa que s'absorbiria ara: davant del personatge, a l'abast, amb prou solapament vertical i sense cap rajola
+// ni casella entremig. La més propera i, a la mateixa distància, la de més solapament. null si no n'hi ha cap.
+function findAbsorbableCrate() {
+  const right = player.x + PLAYER_HITBOX.width;
+  let best = null;
+  for ( const crate of crates ) {
+    if ( crate.row >= tiles.length ) continue;   // està caient per sota del mapa
+    const x = crate.col * TILE_SIZE;
+    const y = crate.row * TILE_SIZE;
+    const distance = player.facing === 'right' ? x - right : player.x - ( x + TILE_SIZE );
+    if ( distance < 0 || distance > ABSORB_RANGE ) continue;
+    const overlap = Math.min( player.y + PLAYER_HITBOX.height, y + TILE_SIZE ) - Math.max( player.y, y );
+    if ( overlap < TILE_SIZE / 2 ) continue;
+    // columnes entre el personatge i la capsa, sense incloure la de la capsa
+    const firstCol = player.facing === 'right' ? Math.floor( right / TILE_SIZE ) : crate.col + 1;
+    const lastCol = player.facing === 'right' ? crate.col - 1 : Math.ceil( player.x / TILE_SIZE ) - 1;
+    if ( tiles[ crate.row ].slice( firstCol, lastCol + 1 ).includes( true ) ) continue;
+    if ( !best || distance < best.distance || ( distance === best.distance && overlap > best.overlap ) ) {
+      best = { crate, distance, overlap };
+    }
+  }
+  return best && best.crate;
+}
+
+// La capsa deixa de ser sòlida i compta com a portada de seguida; el xuclat que es veu és només visual
+function handleCrateRequests() {
+  if ( absorbRequested && carriedCrates < MAX_CARRIED_CRATES ) {
+    const crate = findAbsorbableCrate();
+    if ( crate ) {
+      crates = crates.filter( ( other ) => other !== crate );
+      carriedCrates++;
+      absorbedCrates.push( { x: crate.col * TILE_SIZE, y: crate.row * TILE_SIZE + crate.offsetY, frames: 0 } );
+    }
+  }
+  absorbRequested = false;
+  if ( throwRequested && carriedCrates > 0 ) {
+    carriedCrates--;
+    thrownCrates.push( {
+      x: player.x + ( PLAYER_HITBOX.width - THROWN_CRATE_SIZE ) / 2,
+      y: player.y + ( PLAYER_HITBOX.height - THROWN_CRATE_SIZE ) / 2,
+      vx: player.facing === 'right' ? THROWN_CRATE_SPEED : -THROWN_CRATE_SPEED
+    } );
+  }
+  throwRequested = false;
+}
+
+function breakThrownCrate( crate ) {
+  crateBreaks.push( { x: crate.x + THROWN_CRATE_SIZE / 2, y: crate.y + THROWN_CRATE_SIZE / 2, frames: 0 } );
+}
+
+// Elimina el primer enemic viu i visible que toca la capsa, segons la direcció en què va. Retorna si n'ha tocat cap.
+function hitEnemyWithCrate( crate ) {
+  let hit = null;
+  const search = ( list, width, height, points ) => {
+    for ( const enemy of list ) {
+      if ( !enemy.alive || !isVisible( enemy.x, width ) ) continue;
+      if ( enemy.x >= crate.x + THROWN_CRATE_SIZE || enemy.x + width <= crate.x ||
+        enemy.y >= crate.y + THROWN_CRATE_SIZE || enemy.y + height <= crate.y ) continue;
+      const distance = ( enemy.x + width / 2 - crate.x ) * Math.sign( crate.vx );
+      if ( !hit || distance < hit.distance ) hit = { enemy, width, height, points, distance };
+    }
+  };
+  search( enemies, ENEMY_WIDTH, ENEMY_HEIGHT, ENEMY_POINTS );
+  search( flyers, FLYER_WIDTH, FLYER_HEIGHT, FLYER_POINTS );
+  if ( hit ) defeatEnemy( hit.enemy, hit.width, hit.height, hit.points );
+  return hit !== null;
+}
+
+// Línia recta sense gravetat fins que toca un enemic (l'elimina), toca un sòlid (només es trenca la capsa llançada)
+// o surt de la zona visible
+function updateThrownCrates() {
+  crateBreaks.forEach( ( crateBreak ) => crateBreak.frames++ );
+  crateBreaks = crateBreaks.filter( ( crateBreak ) => crateBreak.frames < CRATE_BREAK_FRAMES );
+  thrownCrates = thrownCrates.filter( ( crate ) => {
+    if ( rectTouchesSolid( crate.x + crate.vx, crate.y, THROWN_CRATE_SIZE, THROWN_CRATE_SIZE ) ) {
+      breakThrownCrate( crate );
+      return false;
+    }
+    crate.x += crate.vx;
+    if ( !isVisible( crate.x, THROWN_CRATE_SIZE ) ) return false;
+    if ( hitEnemyWithCrate( crate ) ) {
+      breakThrownCrate( crate );
+      return false;
+    }
+    return true;
+  } );
+}
+
+// La cel·la de sota ha d'estar lliure de rajoles, de capses, del personatge i d'escarabats vius: una capsa mai no aixafa ningú
+function canCrateFall( crate ) {
+  if ( isSolidTile( crate.row + 1, crate.col ) ) return false;
+  const x = crate.col * TILE_SIZE;
+  const y = ( crate.row + 1 ) * TILE_SIZE;
+  if ( playerOverlaps( x, y, TILE_SIZE, TILE_SIZE ) ) return false;
+  return !enemies.some( ( enemy ) => enemy.alive && enemy.x < x + TILE_SIZE && enemy.x + ENEMY_WIDTH > x &&
+    enemy.y < y + TILE_SIZE && enemy.y + ENEMY_HEIGHT > y );
+}
+
+// Les fulles de la cel·la que ocupa la capsa passen a sobre: a dins no es podrien recollir
+function liftPowerUps( crate ) {
+  const x = crate.col * TILE_SIZE;
+  const y = crate.row * TILE_SIZE;
+  for ( const powerUp of powerUps ) {
+    if ( powerUp.x < x + TILE_SIZE && powerUp.x + POWER_UP_SIZE > x && powerUp.y < y + TILE_SIZE && powerUp.y + POWER_UP_SIZE > y ) {
+      powerUp.y = y - POWER_UP_SIZE;
+      powerUp.vy = 0;
+    }
+  }
+}
+
+// Gravetat per cel·les: la capsa ocupa de seguida la cel·la de sota i offsetY anima el recorregut
+function updateCrates() {
+  crates.sort( ( a, b ) => b.row - a.row );   // de baix a dalt, perquè una pila caigui sencera alhora
+  for ( const crate of crates ) {
+    if ( crate.offsetY < 0 ) {
+      crate.vy = Math.min( crate.vy + GRAVITY, MAX_FALL_SPEED );
+      crate.offsetY += crate.vy;
+      if ( crate.offsetY < 0 ) continue;
+    }
+    if ( canCrateFall( crate ) ) {
+      crate.row++;
+      crate.offsetY -= TILE_SIZE;
+      liftPowerUps( crate );
+    } else {
+      crate.offsetY = 0;
+      crate.vy = 0;
+    }
+  }
+  crates = crates.filter( ( crate ) => crate.row * TILE_SIZE + crate.offsetY < CANVAS_HEIGHT );
+}
+
+function updateAbsorbedCrates() {
+  absorbedCrates.forEach( ( crate ) => crate.frames++ );
+  absorbedCrates = absorbedCrates.filter( ( crate ) => crate.frames < ABSORB_FRAMES );
+}
+
 function updateBoxes() {
   for ( const box of boxes ) {
     if ( box.bumpFrames > 0 ) box.bumpFrames--;
@@ -571,8 +737,9 @@ function updatePlayer() {
   if ( jumpRequested && player.onGround ) player.vy = -JUMP_SPEED;
   jumpRequested = false;
   player.vy = Math.min( player.vy + GRAVITY, MAX_FALL_SPEED );
-  // flotar: tecla de salt premuda a l'aire mentre baixa; frena la caiguda però no fa pujar
-  player.floating = !player.onGround && player.vy > 0 && isJumpHeld();
+  // flotar: tecla de salt premuda a l'aire mentre baixa; frena la caiguda però no fa pujar.
+  // Portant capses no es pot flotar.
+  player.floating = !player.onGround && player.vy > 0 && isJumpHeld() && carriedCrates === 0;
   if ( player.floating ) player.vy = Math.min( player.vy, FLOAT_FALL_SPEED );
 
   movePlayer();
@@ -601,7 +768,9 @@ function checkDeath() {
 // Atura el joc i comença l'animació de mort; la vida es resta en acabar-la (updateDying)
 function killPlayer() {
   gameState = 'dying';
-  leafFrames = 0;   // l'efecte de fulla es perd en morir
+  leafFrames = 0;   // l'efecte de fulla i les capses que porta es perden en morir
+  carriedCrates = 0;
+  absorbedCrates = [];
   dyingFrames = 0;
   player.vx = 0;
   player.vy = 0;
@@ -660,9 +829,13 @@ function update() {
   levelFrames++;
   if ( leafFrames > 0 ) leafFrames--;
   updatePlayer();
+  handleCrateRequests();
+  updateAbsorbedCrates();
+  updateCrates();
   updateBoxes();
   updateEnemies();
   updateFlyers();
+  updateThrownCrates();
   updatePowerUps();
   updateCoins();
   checkGoal();
@@ -672,7 +845,12 @@ function update() {
 }
 
 function isSolidTile( row, col ) {
-  return row >= 0 && row < tiles.length && col >= 0 && col < tiles[ row ].length && tiles[ row ][ col ];
+  return row >= 0 && row < tiles.length && col >= 0 && col < tiles[ row ].length &&
+    ( tiles[ row ][ col ] || findCrate( row, col ) !== null );
+}
+
+function findCrate( row, col ) {
+  return crates.find( ( crate ) => crate.row === row && crate.col === col ) || null;
 }
 
 function drawBackground() {
@@ -683,7 +861,7 @@ function drawBackground() {
   ctx.fillRect( 0, 0, CANVAS_WIDTH, CANVAS_HEIGHT );
 }
 
-// Només es dibuixen les columnes visibles; l'herba va a les rajoles sense res sòlid a sobre
+// Només es dibuixen les columnes visibles; l'herba va a les rajoles sense cap altra rajola a sobre (les capses no compten)
 function drawTiles() {
   const firstCol = Math.max( 0, Math.floor( cameraX / TILE_SIZE ) );
   const lastCol = Math.min( tiles[ 0 ].length - 1, Math.floor( ( cameraX + CANVAS_WIDTH ) / TILE_SIZE ) );
@@ -696,7 +874,7 @@ function drawTiles() {
       ctx.fillRect( x, y, TILE_SIZE, TILE_SIZE );
       ctx.strokeStyle = DIRT_DARK_COLOR;
       ctx.strokeRect( x + 0.5, y + 0.5, TILE_SIZE - 1, TILE_SIZE - 1 );
-      if ( !isSolidTile( row - 1, col ) ) {
+      if ( row === 0 || !tiles[ row - 1 ][ col ] ) {
         ctx.fillStyle = GRASS_COLOR;
         ctx.fillRect( x, y, TILE_SIZE, GRASS_HEIGHT );
       }
@@ -728,6 +906,75 @@ function drawBoxes() {
       ctx.textBaseline = 'middle';
       ctx.fillText( '?', x + TILE_SIZE / 2, y + TILE_SIZE / 2 + 1 );
     }
+  }
+}
+
+// Capsa de fusta clara amb marc i un travesser en diagonal, centrada a (centerX, centerY). També s'usa al HUD.
+function drawCrateIcon( centerX, centerY, size ) {
+  ctx.save();
+  ctx.translate( centerX, centerY );
+  ctx.scale( size / TILE_SIZE, size / TILE_SIZE );   // el dibuix es defineix per a una rajola de 40 px
+  ctx.translate( -TILE_SIZE / 2, -TILE_SIZE / 2 );
+  ctx.fillStyle = CRATE_COLOR;
+  ctx.fillRect( 0, 0, TILE_SIZE, TILE_SIZE );
+  for ( const [ color, width ] of [ [ CRATE_EDGE_COLOR, 9 ], [ CRATE_FRAME_COLOR, 6 ] ] ) {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    ctx.beginPath();
+    ctx.moveTo( 7, TILE_SIZE - 7 );
+    ctx.lineTo( TILE_SIZE - 7, 7 );
+    ctx.stroke();
+  }
+  ctx.strokeRect( 4, 4, TILE_SIZE - 8, TILE_SIZE - 8 );
+  ctx.strokeStyle = CRATE_EDGE_COLOR;
+  ctx.lineWidth = 1;
+  ctx.strokeRect( 0.5, 0.5, TILE_SIZE - 1, TILE_SIZE - 1 );
+  ctx.strokeRect( 7.5, 7.5, TILE_SIZE - 15, TILE_SIZE - 15 );
+  ctx.restore();
+}
+
+function drawCrates() {
+  for ( const crate of crates ) {
+    if ( !isVisible( crate.col * TILE_SIZE, TILE_SIZE ) ) continue;
+    drawCrateIcon( Math.round( ( crate.col + 0.5 ) * TILE_SIZE - cameraX ),
+      Math.round( ( crate.row + 0.5 ) * TILE_SIZE + crate.offsetY ), TILE_SIZE );
+  }
+}
+
+function drawThrownCrates() {
+  for ( const crate of thrownCrates ) {
+    drawCrateIcon( crate.x + THROWN_CRATE_SIZE / 2 - cameraX, crate.y + THROWN_CRATE_SIZE / 2, THROWN_CRATE_SIZE );
+  }
+}
+
+// Quatre estelles que se separen girant, cauen una mica i s'esvaeixen
+function drawCrateBreaks() {
+  for ( const crateBreak of crateBreaks ) {
+    const progress = crateBreak.frames / CRATE_BREAK_FRAMES;
+    for ( const [ dirX, dirY ] of [ [ -1, -1 ], [ 1, -1 ], [ -1, 1 ], [ 1, 1 ] ] ) {
+      ctx.save();
+      ctx.globalAlpha = 1 - progress;
+      ctx.translate( crateBreak.x - cameraX + dirX * ( 7 + 18 * progress ), crateBreak.y + dirY * ( 7 + 8 * progress ) + 24 * progress * progress );
+      ctx.rotate( dirX * progress * Math.PI );
+      ctx.fillStyle = CRATE_COLOR;
+      ctx.fillRect( -6, -4, 12, 8 );
+      ctx.strokeStyle = CRATE_EDGE_COLOR;
+      ctx.lineWidth = 1;
+      ctx.strokeRect( -6, -4, 12, 8 );
+      ctx.restore();
+    }
+  }
+}
+
+// Xuclat: la capsa s'encongeix mentre va cap al centre del personatge
+function drawAbsorbedCrates() {
+  for ( const crate of absorbedCrates ) {
+    const progress = crate.frames / ABSORB_FRAMES;
+    const fromX = crate.x + TILE_SIZE / 2;
+    const fromY = crate.y + TILE_SIZE / 2;
+    const toX = player.x + PLAYER_HITBOX.width / 2;
+    const toY = player.y + PLAYER_HITBOX.height / 2;
+    drawCrateIcon( fromX + ( toX - fromX ) * progress - cameraX, fromY + ( toY - fromY ) * progress, TILE_SIZE * ( 1 - progress ) );
   }
 }
 
@@ -948,6 +1195,9 @@ function drawHUD() {
     drawLeafIcon( HUD_MARGIN + POWER_UP_SIZE / 2, leafY, POWER_UP_SIZE );
     drawHudText( Math.ceil( leafFrames / FPS ) + ' s', HUD_MARGIN + POWER_UP_SIZE + 6, leafY, 'left' );
   }
+  for ( let i = 0; i < carriedCrates; i++ ) {
+    drawCrateIcon( HUD_MARGIN + CRATE_ICON_SIZE / 2 + i * ( CRATE_ICON_SIZE + 6 ), y + HUD_LINE_HEIGHT * 2, CRATE_ICON_SIZE );
+  }
   if ( !spritesheet ) return;
   for ( let i = 0; i < lives; i++ ) {
     const x = CANVAS_WIDTH - HUD_MARGIN - ( i + 1 ) * LIFE_ICON_SIZE;
@@ -1068,16 +1318,18 @@ function drawLeafAura() {
   ctx.fill();
 }
 
-// El frame de 64×64 es dibuixa a mida real, centrat en horitzontal sobre la hitbox i amb els peus a la seva base
+// El frame de 64×64 es dibuixa a mida real, centrat en horitzontal sobre la hitbox i amb els peus a la seva base.
+// Cada capsa que porta l'eixampla (només el dibuix: la hitbox no canvia).
 function drawPlayer() {
   if ( !spritesheet ) return;
   const config = ANIMATIONS[ player.animation ];
   const row = config.row !== undefined ? config.row : config[ player.facing ];
-  const dx = Math.round( player.x + PLAYER_HITBOX.width / 2 - SPRITE_SIZE / 2 - cameraX );
+  const width = Math.round( SPRITE_SIZE * ( 1 + CARRIED_CRATE_SCALE * carriedCrates ) );
+  const dx = Math.round( player.x + PLAYER_HITBOX.width / 2 - width / 2 - cameraX );
   const dy = Math.round( player.y + PLAYER_HITBOX.height - SPRITE_FOOT_Y );
   drawLeafAura();
   ctx.drawImage( spritesheet, player.animFrame * SPRITE_SIZE, row * SPRITE_SIZE, SPRITE_SIZE, SPRITE_SIZE,
-    dx, dy, SPRITE_SIZE, SPRITE_SIZE );
+    dx, dy, width, SPRITE_SIZE );
 }
 
 function gameLoop() {
@@ -1089,13 +1341,17 @@ function gameLoop() {
   drawTiles();
   drawBoxCoins();   // abans de les caselles: la moneda en surt per darrere
   drawBoxes();
+  drawCrates();
   drawGoal();
   drawSpikes();
   drawCoins();
   drawEnemies();
   drawFlyers();
   drawPowerUps();
+  drawThrownCrates();
+  drawCrateBreaks();
   drawPlayer();
+  drawAbsorbedCrates();
   drawHUD();
   drawOverlay();
 
@@ -1125,6 +1381,8 @@ function setupInput() {
     if ( MOVE_KEYS[ e.code ] || JUMP_KEYS.includes( e.code ) ) e.preventDefault();
     // només en joc: l'Espai que treu la pausa no ha de fer saltar el personatge en reprendre
     if ( gameState === 'playing' && JUMP_KEYS.includes( e.code ) && !e.repeat ) jumpRequested = true;
+    if ( gameState === 'playing' && e.code === ABSORB_KEY && !e.repeat ) absorbRequested = true;
+    if ( gameState === 'playing' && e.code === THROW_KEY && !e.repeat ) throwRequested = true;
     keysPressed.add( e.code );
     // e.repeat: si es manté Espai en tocar la meta, l'autorepetició no salta la pantalla de nivell superat
     const confirm = !e.repeat && ( e.code === 'Space' || e.code === 'Enter' );
