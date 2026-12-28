@@ -77,6 +77,7 @@ El tret triple i l'escut es mantenen en perdre una vida i en passar de nivell, i
 - Mantenir la tecla de salt mentre el personatge cau el fa **flotar** amb una fulla: baixa lentament, sense límit de temps, però no puja.
 - **X**: absorbeix la capsa que hi ha davant (fins a 3 rajoles de distància). En pot portar 2.
 - **C**: llança una capsa en línia recta cap on mira el personatge.
+- **F**: amb el poder del foc, tira una bola de foc en línia recta cap on mira el personatge (una per pulsació).
 - **P** o **Escape** per posar el joc en pausa; **Espai** o **Enter** per continuar o per passar de nivell.
 - Botó **Jocs** (amb el ratolí) a la selecció de jugador, a la pausa i a les pantalles finals per tornar al menú.
 
@@ -85,6 +86,8 @@ Un gla amb barret ha d'arribar a la bandera de la meta de cada un dels 5 nivells
 A tots els nivells hi ha **caselles sorpresa** daurades: picar-les per sota d'un salt dona monedes (10 punts per cop, fins a 5 cops) o fa sortir una **fulla de roure**, i un cop buides es tornen marrons. També hi ha **insectes voladors** que van i vénen fent ones sobre els forats i a prop de les plataformes: trepitjar-los val 100 punts, i tocar-los d'una altra manera fa perdre una vida. Els enemics eliminats deixen anar a vegades una fulla de roure, que cau a terra i desapareix al cap de 8 s. Agafar-la envolta el gla d'una aura verda durant 10 s, i durant aquest temps xocar amb qualsevol enemic l'elimina (les punxes, els forats i el temps continuen matant). L'efecte es perd en morir i en passar de nivell, i el temps que queda es veu sota la puntuació.
 
 També hi ha **capses de fusta**, sòlides: s'hi pot pujar i, si es queden sense res a sota, cauen. El gla les absorbeix amb X i les llança amb C, també a l'aire. Una capsa llançada elimina el primer enemic que toca, amb els mateixos punts que trepitjar-lo, i es trenca; també es trenca contra parets, caselles i altres capses. **Mentre en porta alguna no pot flotar**: abans de creuar un forat llarg cal llançar-les, encara que sigui a l'aire. Com més en porta, més ample es veu, i el nombre surt a sota de la puntuació. Es perden en morir i en passar de nivell. No cal fer-ne servir cap per acabar els nivells.
+
+A cada nivell, 4 de les caselles sorpresa fan sortir una **flama**. Agafar-la dona el **poder del foc** durant 15 s: el gla perd el barret, se li posen els pèls vermells i de punta, un anell taronja l'envolta i amb F es poden tirar tantes boles de foc com es vulgui, també a l'aire o portant capses. Cada bola elimina el primer enemic que toca, amb els mateixos punts que trepitjar-lo, i s'apaga; també s'apaga contra parets i caselles, però passa per davant de les capses de fusta. El poder pot coincidir amb el de la fulla, es perd en morir i en passar de nivell, i el temps que queda es veu a sota de la puntuació.
 
 ## Puntuacions
 
