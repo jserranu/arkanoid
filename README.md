@@ -78,6 +78,7 @@ El tret triple i l'escut es mantenen en perdre una vida i en passar de nivell, i
 - **X**: absorbeix la capsa que hi ha davant (fins a 3 rajoles de distància). En pot portar 2.
 - **C**: llança una capsa en línia recta cap on mira el personatge.
 - **F**: amb el poder del foc, tira una bola de foc en línia recta cap on mira el personatge (una per pulsació).
+- **Fletxa avall** o **S**, a sobre d'un tronc tallat amb el forat obert: baixa al túnel subterrani.
 - **P** o **Escape** per posar el joc en pausa; **Espai** o **Enter** per continuar o per passar de nivell.
 - Botó **Jocs** (amb el ratolí) a la selecció de jugador, a la pausa i a les pantalles finals per tornar al menú.
 
@@ -88,6 +89,8 @@ A tots els nivells hi ha **caselles sorpresa** daurades: picar-les per sota d'un
 També hi ha **capses de fusta**, sòlides: s'hi pot pujar i, si es queden sense res a sota, cauen. El gla les absorbeix amb X i les llança amb C, també a l'aire. Una capsa llançada elimina el primer enemic que toca, amb els mateixos punts que trepitjar-lo, i es trenca; també es trenca contra parets, caselles i altres capses. **Mentre en porta alguna no pot flotar**: abans de creuar un forat llarg cal llançar-les, encara que sigui a l'aire. Com més en porta, més ample es veu, i el nombre surt a sota de la puntuació. Es perden en morir i en passar de nivell. No cal fer-ne servir cap per acabar els nivells.
 
 A cada nivell, 4 de les caselles sorpresa fan sortir una **flama**. Agafar-la dona el **poder del foc** durant 15 s: el gla perd el barret, se li posen els pèls vermells i de punta, un anell taronja l'envolta i amb F es poden tirar tantes boles de foc com es vulgui, també a l'aire o portant capses. Cada bola elimina el primer enemic que toca, amb els mateixos punts que trepitjar-lo, i s'apaga; també s'apaga contra parets i caselles, però passa per davant de les capses de fusta. El poder pot coincidir amb el de la fulla, es perd en morir i en passar de nivell, i el temps que queda es veu a sota de la puntuació.
+
+Als nivells 2, 4 i 5 hi ha un **tronc tallat** que porta a un **túnel subterrani** opcional, amb el doble de monedes que la superfície, forats i dos enemics nous. Els **cucs** s'arrosseguen per terra i valen 100 punts. Els **talps** surten i s'amaguen en un munt de terra, que tremola just abans, i valen 200 punts; només fan mal i només es poden eliminar quan són fora. Es vencen com la resta d'enemics: trepitjant-los, amb la fulla, amb foc o amb una capsa. No es pot tornar enrere: se'n surt saltant sobre el **bolet** del final, que impulsa el gla cap a un segon tronc, més endavant al nivell. El temps del nivell continua corrent, els poders i les capses es conserven, i el tronc d'entrada queda tapat. Si es perd la vida al túnel, el nivell torna a començar des del principi.
 
 ## Puntuacions
 

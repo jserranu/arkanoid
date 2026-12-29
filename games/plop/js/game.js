@@ -146,6 +146,55 @@ const CRATE_ICON_SIZE = 24;               // icona del HUD
 const CRATE_COLOR = '#e0b070';
 const CRATE_FRAME_COLOR = '#b9803f';
 const CRATE_EDGE_COLOR = '#6d4520';
+// Troncs tallats: el d'entrada porta al túnel i pel de sortida es torna a la superfície. Sòlids, de 2x1 rajoles.
+const ENTER_KEYS = [ 'ArrowDown', 'KeyS' ];
+const TRUNK_WIDTH = 2 * TILE_SIZE;
+const TRUNK_BARK_COLOR = '#7a4a24';
+const TRUNK_BARK_DARK_COLOR = '#4a2a12';
+const TRUNK_WOOD_COLOR = '#e3b778';
+const TRUNK_RING_COLOR = '#b07d42';
+const TRUNK_HOLE_COLOR = '#1c0f06';
+const TRUNK_SPROUT_COLOR = '#66bb6a';
+const TRUNK_TOP_RADIUS_Y = 7;             // mig eix vertical de la cara tallada
+const TRUNK_PLANK_COLOR = '#c99a5b';      // fustes que tapen el tronc d'entrada un cop usat
+const MUSHROOM_CAP_COLOR = '#e53935';
+const MUSHROOM_CAP_EDGE_COLOR = '#8e1b1b';
+const MUSHROOM_STEM_COLOR = '#f3e3c8';
+const MUSHROOM_STEM_EDGE_COLOR = '#b89b72';
+const TRANSITION_FRAMES = 1 * FPS;        // canvi de zona amb fosa: la zona canvia a la meitat, amb la pantalla negra
+const TRANSITION_SINK_SPEED = 2.4;        // el personatge s'enfonsa sencer al tronc durant la primera meitat
+const TRANSITION_RISE_SPEED = 18;         // i surt per dalt de la pantalla des del bolet en el mateix temps
+// Cucs dels túnels: caminen com els escarabats, més lents
+const WORM_WIDTH = 36;
+const WORM_HEIGHT = 26;                   // la meitat fa més de MAX_FALL_SPEED: un trepig ràpid no compta com a contacte lateral
+const WORM_SPEED = 0.7;
+const WORM_POINTS = 100;
+const WORM_STRETCH_FRAMES = 50;           // període de l'animació d'estirar-se i encongir-se
+const WORM_SEGMENTS = 5;
+const WORM_SEGMENT_RADIUS = 9;
+const WORM_COLOR = '#f48fb1';
+const WORM_EDGE_COLOR = '#ad4a6c';
+// Talps dels túnels: fixos en un munt de terra, surten i s'amaguen. Només es poden tocar a la fase 'out'.
+const MOLE_WIDTH = 32;
+const MOLE_HEIGHT = 30;
+const MOLE_POINTS = 200;
+const MOLE_PHASES = {
+  hidden: { frames: 1.5 * FPS, next: 'warning' },
+  warning: { frames: 0.5 * FPS, next: 'out' },   // el munt tremola per avisar
+  out: { frames: 1.5 * FPS, next: 'hidden' }
+};
+const MOLE_COLUMN_OFFSET = 67;            // frames de cicle entre columnes veïnes, perquè no vagin sincronitzats
+const MOLE_RISE_FRAMES = 8;               // animació de sortir i d'amagar-se, dins de la fase 'out'
+const MOLE_COLOR = '#6d5a55';
+const MOLE_EDGE_COLOR = '#3b2f2c';
+const MOLE_SNOUT_COLOR = '#f4a6a0';
+const MOUND_COLOR = '#94683f';
+const MOUND_EDGE_COLOR = '#5a3b20';
+const MOUND_HEIGHT = 12;
+const TUNNEL_TOP_COLOR = '#1b1410';
+const TUNNEL_BOTTOM_COLOR = '#3a2a20';
+const TUNNEL_DIRT_COLOR = '#6b4a30';
+const TUNNEL_DIRT_DARK_COLOR = '#432c1b';
 const LEAF_COLOR = '#43a047';
 const LEAF_EDGE_COLOR = '#1b5e20';
 const FIRE_COLOR = '#ff7a1a';
@@ -200,7 +249,7 @@ let currentRun = 0;              // s'incrementa a cada partida nova
 let loadErrorMessage = '';
 let playerSelect;
 
-// 'loading', 'loadError', 'choosePlayer', 'playing', 'paused', 'dying', 'levelComplete', 'won', 'lost'
+// 'loading', 'loadError', 'choosePlayer', 'playing', 'paused', 'transition', 'dying', 'levelComplete', 'won', 'lost'
 let gameState = 'loading';
 let dyingFrames = 0;   // frames transcorreguts de l'animació de mort
 let level = 1;
@@ -232,6 +281,15 @@ let absorbedCrates; // { x, y, frames } animació de xuclat (només visual)
 let crateBreaks;    // { x, y, frames } fragments (només visual); x/y = centre
 let absorbRequested;   // s'ha premut ABSORB_KEY (no autorepetició) des de l'últim update
 let throwRequested;    // s'ha premut THROW_KEY (no autorepetició) des de l'últim update
+let area = 'surface';      // 'surface' | 'tunnel'
+let surfaceState = null;   // estat de la superfície (captureAreaState) mentre s'és al túnel
+let transition = null;     // { type: 'enter' | 'exit', frames } canvi de zona en curs (gameState 'transition')
+let enterRequested;        // s'ha premut una tecla d'ENTER_KEYS (no autorepetició) des de l'últim update
+let entryTrunk;     // { col, row, used } o null; col = primera de les dues columnes
+let exitTrunk;      // { col, row } o null
+let mushroom;       // { col, row } o null: bolet del final del túnel, de dues columnes
+let worms;          // { x, y, vx, alive } cucs dels túnels; mateixes convencions que enemies
+let moles;          // { x, y, phase, phaseFrames, alive } talps dels túnels; phase: clau de MOLE_PHASES
 let cameraX = 0;
 // x/y = cantonada superior esquerra de la hitbox; animation: 'idle' | 'walk' | 'jump' | 'float'
 let player;
@@ -318,14 +376,15 @@ function createInitialState() {
   loadLevel();
 }
 
-// Converteix el mapa de text d'un nivell en rajoles sòlides i en les llistes d'elements
+// Converteix el mapa de text d'un nivell o d'un túnel en rajoles sòlides i en les llistes d'elements
 function parseLevel( map ) {
-  const parsed = { tiles: [], coins: [], enemies: [], spikes: [], flyers: [], boxes: [], crates: [], start: null, goal: null };
+  const parsed = { tiles: [], coins: [], enemies: [], spikes: [], flyers: [], boxes: [], crates: [], powerUps: [], worms: [], moles: [],
+    entryTrunk: null, exitTrunk: null, mushroom: null, start: null, goal: null };
   map.forEach( ( line, row ) => {
     parsed.tiles.push( [] );
     [ ...line ].forEach( ( ch, col ) => {
       const position = { x: col * TILE_SIZE, y: row * TILE_SIZE };
-      parsed.tiles[ row ].push( ch === '#' || ch === '?' || ch === '!' || ch === '*' );
+      parsed.tiles[ row ].push( '#?!*TSB'.includes( ch ) );
       if ( ch === 'o' ) parsed.coins.push( { ...position, collected: false } );
       else if ( ch === '?' ) parsed.boxes.push( { col, row, type: 'coins', hitsLeft: COIN_BOX_HITS, bumpFrames: 0 } );
       else if ( ch === '!' ) parsed.boxes.push( { col, row, type: 'powerUp', hitsLeft: 1, bumpFrames: 0 } );
@@ -338,7 +397,13 @@ function parseLevel( map ) {
         const y = position.y + ( TILE_SIZE - FLYER_HEIGHT ) / 2;
         parsed.flyers.push( { x, y, startX: x, baseY: y, vx: -FLYER_SPEED, waveFrame: 0, alive: true } );
       }
+      // els troncs i el bolet ocupen dues cel·les seguides: només compta la primera
+      else if ( ch === 'T' ) parsed.entryTrunk = parsed.entryTrunk || { col, row, used: false };
+      else if ( ch === 'S' ) parsed.exitTrunk = parsed.exitTrunk || { col, row };
+      else if ( ch === 'B' ) parsed.mushroom = parsed.mushroom || { col, row };
       else if ( ch === 'e' ) parsed.enemies.push( { ...position, vx: 0, alive: true } );
+      else if ( ch === 'w' ) parsed.worms.push( { ...position, vx: 0, alive: true } );
+      else if ( ch === 't' ) parsed.moles.push( createMole( position, col ) );
       else if ( ch === '^' ) parsed.spikes.push( position );
       else if ( ch === 'P' ) parsed.start = position;
       else if ( ch === 'F' ) parsed.goal = position;
@@ -348,64 +413,205 @@ function parseLevel( map ) {
   return parsed;
 }
 
+// Sempre comença a la superfície, amb el túnel sense visitar
 function loadLevel() {
-  const parsed = parseLevel( LEVELS[ level - 1 ] );
-  tiles = parsed.tiles;
-  levelWidth = parsed.width;
-  coins = parsed.coins;
-  enemies = parsed.enemies;
-  spikes = parsed.spikes;
-  playerStart = parsed.start;
-  goal = parsed.goal;
-  flyers = parsed.flyers;
-  boxes = parsed.boxes;
-  boxCoins = [];
-  powerUps = [];
+  area = 'surface';
+  surfaceState = null;
+  transition = null;
+  applyAreaState( parseLevel( LEVELS[ level - 1 ] ) );
   leafFrames = 0;
   fireFrames = 0;
-  flyingHat = null;
-  fireballs = [];
-  fireballHits = [];
-  fireRequests = 0;
-  crates = parsed.crates;   // abans de placeEnemy(), que consulta isSolidTile()
   carriedCrates = 0;
-  thrownCrates = [];
-  absorbedCrates = [];
-  crateBreaks = [];
   absorbRequested = false;
   throwRequested = false;
-  enemies.forEach( placeEnemy );
+  enterRequested = false;
+  fireRequests = 0;
+  enemies.forEach( ( enemy ) => placeWalker( enemy, ENEMY_WIDTH, ENEMY_HEIGHT, ENEMY_SPEED ) );
   levelFrames = 0;
   resetPlayer();
   updateCamera();
 }
 
-// L'enemic neix centrat a la seva rajola i cau fins al primer terra que té a sota; després ja no cau
-function placeEnemy( enemy ) {
+// Posa en joc una zona (superfície o túnel): un mapa acabat de llegir o l'estat de captureAreaState().
+// El que encara vola i les animacions no passen d'una zona a l'altra.
+function applyAreaState( state ) {
+  tiles = state.tiles;
+  levelWidth = state.width;
+  coins = state.coins;
+  enemies = state.enemies;
+  spikes = state.spikes;
+  playerStart = state.start;
+  goal = state.goal;
+  flyers = state.flyers;
+  boxes = state.boxes;
+  crates = state.crates;
+  powerUps = state.powerUps;
+  entryTrunk = state.entryTrunk;
+  exitTrunk = state.exitTrunk;
+  mushroom = state.mushroom;
+  worms = state.worms;
+  moles = state.moles;
+  boxCoins = [];
+  flyingHat = null;
+  fireballs = [];
+  fireballHits = [];
+  thrownCrates = [];
+  absorbedCrates = [];
+  crateBreaks = [];
+}
+
+// Mateixa forma que el resultat de parseLevel()
+function captureAreaState() {
+  return { tiles, width: levelWidth, coins, enemies, spikes, start: playerStart, goal, flyers, boxes, crates, powerUps,
+    entryTrunk, exitTrunk, mushroom, worms, moles };
+}
+
+// A terra i amb el centre dins de l'amplada de l'element (tronc o bolet, de dues columnes)
+function isStandingOn( element ) {
+  const centerX = player.x + PLAYER_HITBOX.width / 2;
+  const left = element.col * TILE_SIZE;
+  return player.onGround && player.y + PLAYER_HITBOX.height === element.row * TILE_SIZE &&
+    centerX >= left && centerX <= left + TRUNK_WIDTH;
+}
+
+// Baixa al túnel si s'ha demanat a sobre del tronc d'entrada. Retorna si comença la transició.
+function handleEnterRequest() {
+  const requested = enterRequested;
+  enterRequested = false;
+  if ( !requested || !entryTrunk || entryTrunk.used || !isStandingOn( entryTrunk ) ) return false;
+  startTransition( 'enter' );
+  return true;
+}
+
+// Atura el joc, també el rellotge i els comptadors dels efectes, mentre dura el canvi de zona
+function startTransition( type ) {
+  gameState = 'transition';
+  transition = { type, frames: 0 };
+  absorbRequested = false;
+  throwRequested = false;
+  fireRequests = 0;
+  flyingHat = null;
+  player.vx = 0;
+  player.vy = 0;
+  player.floating = false;
+  player.animation = type === 'enter' ? 'idle' : 'jump';
+  player.animFrame = 0;
+  player.animTicks = 0;
+}
+
+function isTransitionFirstHalf() {
+  return transition.frames < TRANSITION_FRAMES / 2;
+}
+
+function updateTransition() {
+  if ( isTransitionFirstHalf() ) {
+    // baixa pel forat del tronc o puja pel pou del bolet mentre s'hi centra
+    const element = transition.type === 'enter' ? entryTrunk : mushroom;
+    const centeredX = element.col * TILE_SIZE + ( TRUNK_WIDTH - PLAYER_HITBOX.width ) / 2;
+    player.x += ( centeredX - player.x ) * 0.2;
+    player.y += transition.type === 'enter' ? TRANSITION_SINK_SPEED : -TRANSITION_RISE_SPEED;
+  }
+  transition.frames++;
+  if ( transition.frames === TRANSITION_FRAMES / 2 ) {
+    if ( transition.type === 'enter' ) enterTunnel();
+    else exitTunnel();
+  }
+  if ( transition.frames < TRANSITION_FRAMES ) return;
+  // l'impuls es dona al final: així deixar anar la tecla de salt durant la fosa no el talla
+  if ( transition.type === 'exit' ) player.vy = -JUMP_SPEED;
+  transition = null;
+  gameState = 'playing';
+}
+
+// La superfície queda congelada a surfaceState. L'efecte de fulla, el poder del foc i les capses que porta es conserven.
+function enterTunnel() {
+  entryTrunk.used = true;
+  surfaceState = captureAreaState();
+  area = 'tunnel';
+  applyAreaState( parseLevel( TUNNELS[ level ] ) );
+  worms.forEach( ( worm ) => placeWalker( worm, WORM_WIDTH, WORM_HEIGHT, WORM_SPEED ) );
+  moles.forEach( ( mole ) => placeWalker( mole, MOLE_WIDTH, MOLE_HEIGHT, 0 ) );
+  resetPlayer();
+  updateCamera();
+}
+
+// El bolet impulsa el personatge en posar-s'hi a sobre, sense cap tecla. Retorna si comença la transició.
+function handleMushroom() {
+  if ( !mushroom || !isStandingOn( mushroom ) ) return false;
+  startTransition( 'exit' );
+  return true;
+}
+
+// Restaura la superfície tal com havia quedat, amb el personatge al tronc de sortida, d'on surt disparat en acabar la transició
+function exitTunnel() {
+  applyAreaState( surfaceState );
+  surfaceState = null;
+  area = 'surface';
+  player.x = exitTrunk.col * TILE_SIZE + ( TRUNK_WIDTH - PLAYER_HITBOX.width ) / 2;
+  player.y = exitTrunk.row * TILE_SIZE - PLAYER_HITBOX.height;
+  player.onGround = false;
+  updateCamera();
+}
+
+// Enemics de terra (escarabats, cucs i talps, que no caminen): neixen centrats a la seva rajola i cauen fins al primer terra que tenen a sota; després ja no cauen
+function placeWalker( enemy, width, height, speed ) {
   const col = Math.floor( enemy.x / TILE_SIZE );
   let row = Math.floor( enemy.y / TILE_SIZE );
   while ( row < tiles.length - 1 && !isSolidTile( row + 1, col ) ) row++;
-  enemy.x += ( TILE_SIZE - ENEMY_WIDTH ) / 2;
-  enemy.y = ( row + 1 ) * TILE_SIZE - ENEMY_HEIGHT;
-  enemy.vx = -ENEMY_SPEED;   // comencen caminant cap a l'esquerra, cap al personatge
+  enemy.x += ( TILE_SIZE - width ) / 2;
+  enemy.y = ( row + 1 ) * TILE_SIZE - height;
+  enemy.vx = -speed;   // comencen caminant cap a l'esquerra, cap al personatge
 }
 
-// Gira davant d'una paret, de la vora d'una plataforma o del límit del nivell
-function updateEnemies() {
-  for ( const enemy of enemies ) {
+// Giren davant d'una paret, de la vora d'una plataforma o del límit del nivell
+function moveWalkers( list, width, height ) {
+  for ( const enemy of list ) {
     if ( !enemy.alive ) continue;
     const nextX = enemy.x + enemy.vx;
-    const frontX = enemy.vx > 0 ? nextX + ENEMY_WIDTH : nextX;
+    const frontX = enemy.vx > 0 ? nextX + width : nextX;
     const frontCol = Math.floor( frontX / TILE_SIZE );
     const bodyRow = Math.floor( enemy.y / TILE_SIZE );
-    const floorRow = Math.round( ( enemy.y + ENEMY_HEIGHT ) / TILE_SIZE );
+    const floorRow = Math.round( ( enemy.y + height ) / TILE_SIZE );
     const blocked = frontX < 0 || frontX > levelWidth || isSolidTile( bodyRow, frontCol ) || !isSolidTile( floorRow, frontCol );
     if ( blocked ) enemy.vx = -enemy.vx;
     else enemy.x = nextX;
   }
 }
 
-// Elimina un enemic (escarabat o volador), en suma els punts i, a l'atzar, deixa anar una fulla al seu centre
+function updateEnemies() {
+  moveWalkers( enemies, ENEMY_WIDTH, ENEMY_HEIGHT );
+}
+
+function updateWorms() {
+  moveWalkers( worms, WORM_WIDTH, WORM_HEIGHT );
+}
+
+// El punt inicial del cicle depèn de la columna
+function createMole( position, col ) {
+  const mole = { ...position, phase: 'hidden', phaseFrames: 0, alive: true };
+  const cycleFrames = Object.values( MOLE_PHASES ).reduce( ( total, phase ) => total + phase.frames, 0 );
+  for ( let i = 0; i < col * MOLE_COLUMN_OFFSET % cycleFrames; i++ ) advanceMole( mole );
+  return mole;
+}
+
+function advanceMole( mole ) {
+  if ( ++mole.phaseFrames < MOLE_PHASES[ mole.phase ].frames ) return;
+  mole.phase = MOLE_PHASES[ mole.phase ].next;
+  mole.phaseFrames = 0;
+}
+
+function updateMoles() {
+  for ( const mole of moles ) {
+    if ( mole.alive ) advanceMole( mole );
+  }
+}
+
+// Ni fa mal ni se'l pot eliminar: mort, o un talp que no ha sortit
+function isUntouchable( enemy ) {
+  return !enemy.alive || ( enemy.phase !== undefined && enemy.phase !== 'out' );
+}
+
+// Elimina un enemic de qualsevol tipus, en suma els punts i, a l'atzar, deixa anar una fulla al seu centre
 function defeatEnemy( enemy, width, height, points ) {
   enemy.alive = false;
   score += points;
@@ -416,7 +622,7 @@ function defeatEnemy( enemy, width, height, points ) {
 // el mata, tret que tingui l'efecte de fulla: llavors mor l'enemic, sense rebot. Retorna si el personatge ha mort.
 function checkEnemyContacts( list, width, height, points ) {
   for ( const enemy of list ) {
-    if ( !enemy.alive || !playerOverlaps( enemy.x, enemy.y, width, height ) ) continue;
+    if ( isUntouchable( enemy ) || !playerOverlaps( enemy.x, enemy.y, width, height ) ) continue;
     if ( player.vy > 0 && player.y + PLAYER_HITBOX.height < enemy.y + height / 2 ) {
       defeatEnemy( enemy, width, height, points );
       player.vy = -STOMP_BOUNCE_SPEED;
@@ -432,6 +638,8 @@ function checkEnemyContacts( list, width, height, points ) {
 
 function checkEnemies() {
   if ( checkEnemyContacts( enemies, ENEMY_WIDTH, ENEMY_HEIGHT, ENEMY_POINTS ) ) return;
+  if ( checkEnemyContacts( worms, WORM_WIDTH, WORM_HEIGHT, WORM_POINTS ) ) return;
+  if ( checkEnemyContacts( moles, MOLE_WIDTH, MOLE_HEIGHT, MOLE_POINTS ) ) return;
   checkEnemyContacts( flyers, FLYER_WIDTH, FLYER_HEIGHT, FLYER_POINTS );
 }
 
@@ -483,6 +691,7 @@ function getGoalHitbox() {
 }
 
 function checkGoal() {
+  if ( !goal ) return;   // als túnels no hi ha meta
   const hitbox = getGoalHitbox();
   if ( playerOverlaps( hitbox.x, hitbox.y, hitbox.width, hitbox.height ) ) completeLevel();
 }
@@ -687,7 +896,7 @@ function hitEnemyWithProjectile( projectile, size ) {
   let hit = null;
   const search = ( list, width, height, points ) => {
     for ( const enemy of list ) {
-      if ( !enemy.alive || !isVisible( enemy.x, width ) ) continue;
+      if ( isUntouchable( enemy ) || !isVisible( enemy.x, width ) ) continue;
       if ( enemy.x >= projectile.x + size || enemy.x + width <= projectile.x ||
         enemy.y >= projectile.y + size || enemy.y + height <= projectile.y ) continue;
       const distance = ( enemy.x + width / 2 - projectile.x ) * Math.sign( projectile.vx );
@@ -695,6 +904,8 @@ function hitEnemyWithProjectile( projectile, size ) {
     }
   };
   search( enemies, ENEMY_WIDTH, ENEMY_HEIGHT, ENEMY_POINTS );
+  search( worms, WORM_WIDTH, WORM_HEIGHT, WORM_POINTS );
+  search( moles, MOLE_WIDTH, MOLE_HEIGHT, MOLE_POINTS );
   search( flyers, FLYER_WIDTH, FLYER_HEIGHT, FLYER_POINTS );
   if ( hit ) defeatEnemy( hit.enemy, hit.width, hit.height, hit.points );
   return hit !== null;
@@ -952,17 +1163,24 @@ function update() {
     updateDying();
     return;
   }
+  if ( gameState === 'transition' ) {
+    updateTransition();
+    return;
+  }
   if ( gameState !== 'playing' ) return;
   levelFrames++;
   if ( leafFrames > 0 ) leafFrames--;
   if ( fireFrames > 0 ) fireFrames--;
   updatePlayer();
+  if ( handleEnterRequest() || handleMushroom() ) return;
   handleCrateRequests();
   handleFireRequests();
   updateAbsorbedCrates();
   updateCrates();
   updateBoxes();
   updateEnemies();
+  updateWorms();
+  updateMoles();
   updateFlyers();
   updateThrownCrates();
   updateFireballs();
@@ -991,31 +1209,135 @@ function findCrate( row, col ) {
 
 function drawBackground() {
   const gradient = ctx.createLinearGradient( 0, 0, 0, CANVAS_HEIGHT );
-  gradient.addColorStop( 0, SKY_TOP_COLOR );
-  gradient.addColorStop( 1, SKY_BOTTOM_COLOR );
+  gradient.addColorStop( 0, area === 'tunnel' ? TUNNEL_TOP_COLOR : SKY_TOP_COLOR );
+  gradient.addColorStop( 1, area === 'tunnel' ? TUNNEL_BOTTOM_COLOR : SKY_BOTTOM_COLOR );
   ctx.fillStyle = gradient;
   ctx.fillRect( 0, 0, CANVAS_WIDTH, CANVAS_HEIGHT );
 }
 
-// Només es dibuixen les columnes visibles; l'herba va a les rajoles sense cap altra rajola a sobre (les capses no compten)
+// Només es dibuixen les columnes visibles; l'herba, només a la superfície, va a les rajoles sense cap altra rajola a sobre (les capses no compten)
 function drawTiles() {
   const firstCol = Math.max( 0, Math.floor( cameraX / TILE_SIZE ) );
   const lastCol = Math.min( tiles[ 0 ].length - 1, Math.floor( ( cameraX + CANVAS_WIDTH ) / TILE_SIZE ) );
   for ( let row = 0; row < tiles.length; row++ ) {
     for ( let col = firstCol; col <= lastCol; col++ ) {
-      if ( !tiles[ row ][ col ] || findBox( row, col ) ) continue;   // les caselles es dibuixen a drawBoxes()
+      if ( !tiles[ row ][ col ] || findBox( row, col ) || isTrunkOrMushroomTile( row, col ) ) continue;   // tenen dibuix propi
       const x = Math.round( col * TILE_SIZE - cameraX );
       const y = row * TILE_SIZE;
-      ctx.fillStyle = DIRT_COLOR;
+      ctx.fillStyle = area === 'tunnel' ? TUNNEL_DIRT_COLOR : DIRT_COLOR;
       ctx.fillRect( x, y, TILE_SIZE, TILE_SIZE );
-      ctx.strokeStyle = DIRT_DARK_COLOR;
+      ctx.strokeStyle = area === 'tunnel' ? TUNNEL_DIRT_DARK_COLOR : DIRT_DARK_COLOR;
       ctx.strokeRect( x + 0.5, y + 0.5, TILE_SIZE - 1, TILE_SIZE - 1 );
-      if ( row === 0 || !tiles[ row - 1 ][ col ] ) {
+      if ( area === 'surface' && ( row === 0 || !tiles[ row - 1 ][ col ] ) ) {
         ctx.fillStyle = GRASS_COLOR;
         ctx.fillRect( x, y, TILE_SIZE, GRASS_HEIGHT );
       }
     }
   }
+}
+
+function isTrunkOrMushroomTile( row, col ) {
+  return [ entryTrunk, exitTrunk, mushroom ].some( ( element ) => element && element.row === row &&
+    ( element.col === col || element.col + 1 === col ) );
+}
+
+function drawTrunks() {
+  if ( entryTrunk ) drawTrunk( entryTrunk, true );
+  if ( exitTrunk ) drawTrunk( exitTrunk, false );
+}
+
+// Tronc tallat amb la cara de dalt en perspectiva: la d'entrada té un forat fosc; la de sortida, anells i brots verds
+function drawTrunk( trunk, isEntry ) {
+  if ( !isVisible( trunk.col * TILE_SIZE, TRUNK_WIDTH ) ) return;
+  ctx.save();
+  ctx.translate( Math.round( trunk.col * TILE_SIZE - cameraX ), trunk.row * TILE_SIZE );
+  const centerX = TRUNK_WIDTH / 2;
+  const fillEllipse = ( radiusX, radiusY, color ) => {
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.ellipse( centerX, TRUNK_TOP_RADIUS_Y, radiusX, radiusY, 0, 0, Math.PI * 2 );
+    ctx.fill();
+  };
+  ctx.fillStyle = TRUNK_BARK_COLOR;
+  ctx.fillRect( 2, TRUNK_TOP_RADIUS_Y, TRUNK_WIDTH - 4, TILE_SIZE - TRUNK_TOP_RADIUS_Y );
+  ctx.strokeStyle = TRUNK_BARK_DARK_COLOR;
+  ctx.lineWidth = 2;
+  ctx.strokeRect( 3, TRUNK_TOP_RADIUS_Y, TRUNK_WIDTH - 6, TILE_SIZE - TRUNK_TOP_RADIUS_Y - 1 );
+  ctx.beginPath();
+  for ( const [ x, top, bottom ] of [ [ 14, 18, 34 ], [ 27, 20, 28 ], [ 40, 18, 36 ], [ 53, 22, 32 ], [ 66, 17, 30 ] ] ) {
+    ctx.moveTo( x, top );
+    ctx.lineTo( x, bottom );
+  }
+  ctx.stroke();
+  fillEllipse( centerX - 1, TRUNK_TOP_RADIUS_Y, TRUNK_BARK_DARK_COLOR );
+  fillEllipse( centerX - 4, TRUNK_TOP_RADIUS_Y - 1.5, TRUNK_WOOD_COLOR );
+  if ( isEntry ) {
+    fillEllipse( centerX - 11, TRUNK_TOP_RADIUS_Y - 3, TRUNK_HOLE_COLOR );
+    if ( trunk.used ) drawTrunkPlanks();
+  } else {
+    ctx.strokeStyle = TRUNK_RING_COLOR;
+    ctx.lineWidth = 1;
+    for ( const scale of [ 0.7, 0.4, 0.15 ] ) {
+      ctx.beginPath();
+      ctx.ellipse( centerX, TRUNK_TOP_RADIUS_Y, ( centerX - 4 ) * scale, ( TRUNK_TOP_RADIUS_Y - 1.5 ) * scale, 0, 0, Math.PI * 2 );
+      ctx.stroke();
+    }
+    ctx.fillStyle = TRUNK_SPROUT_COLOR;
+    for ( const [ x, y, angle ] of [ [ 4, 14, -0.7 ], [ 9, 11, -2.2 ], [ 76, 16, -2.4 ], [ 71, 12, -0.9 ] ] ) {
+      ctx.beginPath();
+      ctx.ellipse( x + 7 * Math.cos( angle ), y + 7 * Math.sin( angle ), 8, 3.5, angle, 0, Math.PI * 2 );
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+}
+
+// Dues fustes clavades en diagonal davant del forat, en coordenades del tronc
+function drawTrunkPlanks() {
+  for ( const angle of [ 0.2, -0.2 ] ) {
+    ctx.save();
+    ctx.translate( TRUNK_WIDTH / 2, TRUNK_TOP_RADIUS_Y + 3 );
+    ctx.rotate( angle );
+    ctx.fillStyle = TRUNK_PLANK_COLOR;
+    ctx.fillRect( -38, -5, 76, 10 );
+    ctx.strokeStyle = TRUNK_BARK_DARK_COLOR;
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect( -38, -5, 76, 10 );
+    ctx.fillStyle = TRUNK_BARK_DARK_COLOR;
+    ctx.fillRect( -34, -1.5, 3, 3 );
+    ctx.fillRect( 31, -1.5, 3, 3 );
+    ctx.restore();
+  }
+}
+
+// Barret vermell amb taques blanques, gairebé pla a dalt perquè s'hi vegi el personatge ben recolzat
+function drawMushroom() {
+  if ( !mushroom || !isVisible( mushroom.col * TILE_SIZE, TRUNK_WIDTH ) ) return;
+  ctx.save();
+  ctx.translate( Math.round( mushroom.col * TILE_SIZE - cameraX ), mushroom.row * TILE_SIZE );
+  ctx.lineWidth = 2;
+  ctx.fillStyle = MUSHROOM_STEM_COLOR;
+  ctx.strokeStyle = MUSHROOM_STEM_EDGE_COLOR;
+  ctx.fillRect( 28, 20, 24, 20 );
+  ctx.strokeRect( 28, 20, 24, 19 );
+  ctx.beginPath();
+  ctx.moveTo( 2, 25 );
+  ctx.bezierCurveTo( 2, 5, 14, 1, 28, 1 );
+  ctx.lineTo( 52, 1 );
+  ctx.bezierCurveTo( 66, 1, 78, 5, 78, 25 );
+  ctx.quadraticCurveTo( 40, 31, 2, 25 );
+  ctx.closePath();
+  ctx.fillStyle = MUSHROOM_CAP_COLOR;
+  ctx.fill();
+  ctx.strokeStyle = MUSHROOM_CAP_EDGE_COLOR;
+  ctx.stroke();
+  ctx.fillStyle = '#fff';
+  for ( const [ x, y, radius ] of [ [ 17, 15, 5 ], [ 39, 10, 6 ], [ 61, 16, 5 ], [ 50, 22, 3 ], [ 28, 22, 3 ] ] ) {
+    ctx.beginPath();
+    ctx.ellipse( x, y, radius, radius * 0.75, 0, 0, Math.PI * 2 );
+    ctx.fill();
+  }
+  ctx.restore();
 }
 
 function findBox( row, col ) {
@@ -1293,6 +1615,82 @@ function drawEnemies() {
 }
 
 // Volador: cos taronja amb ratlles, ales translúcides que bateguen i un ull cap on vola
+// Fila de segments que s'estira i s'encongeix fent gepa; el del davant és el cap
+function drawWorms() {
+  for ( const worm of worms ) {
+    if ( !worm.alive || !isVisible( worm.x, WORM_WIDTH ) ) continue;
+    const centerX = Math.round( worm.x - cameraX ) + WORM_WIDTH / 2;
+    const bottom = worm.y + WORM_HEIGHT;
+    const facing = worm.vx > 0 ? 1 : -1;
+    const shrink = ( 1 + Math.sin( 2 * Math.PI * levelFrames / WORM_STRETCH_FRAMES ) ) / 2;   // 0 estirat, 1 encongit
+    const spacing = 6.5 - 2 * shrink;
+    const last = WORM_SEGMENTS - 1;
+    ctx.lineWidth = 1.5;
+    let x;
+    let y;
+    for ( let i = 0; i <= last; i++ ) {   // de la cua al cap, que queda a sobre
+      x = centerX + facing * ( i - last / 2 ) * spacing;
+      y = bottom - WORM_SEGMENT_RADIUS - 8 * shrink * Math.sin( Math.PI * i / last );
+      ctx.fillStyle = WORM_COLOR;
+      ctx.strokeStyle = WORM_EDGE_COLOR;
+      ctx.beginPath();
+      ctx.arc( x, y, WORM_SEGMENT_RADIUS - 1, 0, Math.PI * 2 );
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.fillStyle = '#000';
+    ctx.beginPath();
+    ctx.arc( x + facing * 3, y - 2, 2, 0, Math.PI * 2 );
+    ctx.fill();
+  }
+}
+
+// El talp puja per darrere del munt; el munt es queda encara que el talp hagi mort
+function drawMoles() {
+  for ( const mole of moles ) {
+    if ( !isVisible( mole.x - 8, MOLE_WIDTH + 16 ) ) continue;
+    const centerX = Math.round( mole.x - cameraX ) + MOLE_WIDTH / 2;
+    const bottom = mole.y + MOLE_HEIGHT;
+    if ( mole.alive && mole.phase === 'out' ) {
+      const remaining = MOLE_PHASES.out.frames - mole.phaseFrames;
+      const visible = Math.min( 1, ( mole.phaseFrames + 1 ) / MOLE_RISE_FRAMES, remaining / MOLE_RISE_FRAMES );
+      drawMole( centerX, bottom, visible );
+    }
+    const shake = mole.alive && mole.phase === 'warning' ? ( mole.phaseFrames % 6 < 3 ? -2 : 2 ) : 0;
+    ctx.fillStyle = MOUND_COLOR;
+    ctx.strokeStyle = MOUND_EDGE_COLOR;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.ellipse( centerX + shake, bottom, MOLE_WIDTH / 2 + 6, MOUND_HEIGHT, 0, Math.PI, 0 );
+    ctx.fill();
+    ctx.stroke();
+  }
+}
+
+// visible (0..1): part del cos que ha sortit; la que és sota terra no es dibuixa
+function drawMole( centerX, bottom, visible ) {
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect( centerX - TILE_SIZE, bottom - TILE_SIZE, TILE_SIZE * 2, TILE_SIZE );
+  ctx.clip();
+  ctx.translate( centerX, bottom + MOLE_HEIGHT * ( 1 - visible ) );
+  const fillEllipse = ( x, y, radiusX, radiusY, color ) => {
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.ellipse( x, y, radiusX, radiusY, 0, 0, Math.PI * 2 );
+    ctx.fill();
+  };
+  fillEllipse( 0, -13, MOLE_WIDTH / 2, MOLE_HEIGHT - 13, MOLE_EDGE_COLOR );
+  fillEllipse( 0, -13, MOLE_WIDTH / 2 - 2, MOLE_HEIGHT - 15, MOLE_COLOR );
+  for ( const side of [ -1, 1 ] ) {
+    fillEllipse( side * 6, -20, 2, 2.5, '#000' );
+    fillEllipse( side * 12, -10, 4.5, 3.5, MOLE_SNOUT_COLOR );   // potes recolzades al munt
+  }
+  fillEllipse( 0, -15, 5, 3.5, MOLE_SNOUT_COLOR );
+  fillEllipse( 0, -16.5, 2, 1.5, MOLE_EDGE_COLOR );
+  ctx.restore();
+}
+
 function drawFlyers() {
   for ( const flyer of flyers ) {
     if ( !flyer.alive || !isVisible( flyer.x, FLYER_WIDTH ) ) continue;
@@ -1358,6 +1756,7 @@ function drawSpikes() {
 
 // Bandera: pal vertical des de la base de la rajola 'F' i un banderí triangular a dalt
 function drawGoal() {
+  if ( !goal ) return;
   const hitbox = getGoalHitbox();
   if ( !isVisible( hitbox.x - TILE_SIZE, TILE_SIZE * 2 ) ) return;
   const poleX = goal.x + TILE_SIZE / 2 - cameraX;
@@ -1594,6 +1993,29 @@ function drawPlayer() {
   drawFlyingHat();
 }
 
+// Durant un canvi de zona: en entrar, la part que ja és dins del tronc no es veu; en sortir, no apareix fins a l'impuls
+function drawTransitionPlayer() {
+  if ( transition.type === 'exit' ) {
+    if ( isTransitionFirstHalf() ) drawPlayer();
+    return;
+  }
+  ctx.save();
+  if ( isTransitionFirstHalf() ) {
+    ctx.beginPath();
+    ctx.rect( 0, 0, CANVAS_WIDTH, entryTrunk.row * TILE_SIZE + TRUNK_TOP_RADIUS_Y );
+    ctx.clip();
+  }
+  drawPlayer();
+  ctx.restore();
+}
+
+// Fosa a negre fins a la meitat de la transició i de negre fins al final; més lenta al principi, perquè es vegi l'animació
+function drawTransitionFade() {
+  const progress = Math.abs( transition.frames / ( TRANSITION_FRAMES / 2 ) - 1 );   // 1 als extrems, 0 a la meitat
+  ctx.fillStyle = 'rgba(0, 0, 0, ' + ( 1 - progress ) ** 2 + ')';
+  ctx.fillRect( 0, 0, CANVAS_WIDTH, CANVAS_HEIGHT );
+}
+
 function gameLoop() {
   update();
 
@@ -1601,6 +2023,8 @@ function gameLoop() {
 
   drawBackground();
   drawTiles();
+  drawTrunks();
+  drawMushroom();
   drawBoxCoins();   // abans de les caselles: la moneda en surt per darrere
   drawBoxes();
   drawCrates();
@@ -1608,14 +2032,18 @@ function gameLoop() {
   drawSpikes();
   drawCoins();
   drawEnemies();
+  drawMoles();
+  drawWorms();
   drawFlyers();
   drawPowerUps();
   drawThrownCrates();
   drawCrateBreaks();
   drawFireballs();   // després de les capses: hi passen per davant
   drawFireballHits();
-  drawPlayer();
+  if ( transition ) drawTransitionPlayer();
+  else drawPlayer();
   drawAbsorbedCrates();
+  if ( transition ) drawTransitionFade();
   drawHUD();
   drawOverlay();
 
@@ -1642,9 +2070,10 @@ function setupInput() {
       return;
     }
 
-    if ( MOVE_KEYS[ e.code ] || JUMP_KEYS.includes( e.code ) ) e.preventDefault();
+    if ( MOVE_KEYS[ e.code ] || JUMP_KEYS.includes( e.code ) || ENTER_KEYS.includes( e.code ) ) e.preventDefault();
     // només en joc: l'Espai que treu la pausa no ha de fer saltar el personatge en reprendre
     if ( gameState === 'playing' && JUMP_KEYS.includes( e.code ) && !e.repeat ) jumpRequested = true;
+    if ( gameState === 'playing' && ENTER_KEYS.includes( e.code ) && !e.repeat ) enterRequested = true;
     if ( gameState === 'playing' && e.code === ABSORB_KEY && !e.repeat ) absorbRequested = true;
     if ( gameState === 'playing' && e.code === THROW_KEY && !e.repeat ) throwRequested = true;
     if ( gameState === 'playing' && e.code === FIRE_KEY && !e.repeat ) fireRequests++;
